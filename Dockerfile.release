@@ -1,0 +1,13 @@
+# The RELEASE image of the server: it copies the server binary and the operator CLI goreleaser already built, laid
+# out per platform in the build context.
+FROM alpine:3.24
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -u 1000 pkgyard
+ARG TARGETPLATFORM
+COPY $TARGETPLATFORM/pkgyard-server /usr/local/bin/pkgyard-server
+COPY $TARGETPLATFORM/pkgyard /usr/local/bin/pkgyard
+USER pkgyard
+WORKDIR /data
+EXPOSE 3000
+VOLUME /data
+ENTRYPOINT ["pkgyard-server"]
+CMD ["serve"]

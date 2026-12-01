@@ -1,0 +1,36 @@
+# Publishes what a release builds to pkgyard. The repository secret PKGYARD_TOKEN is an access token of the project
+# with the write permission, limited to the repositories it publishes to:
+#
+#   pkgyard token create github --permission write --repo stable --expires 365
+#
+# A run started again for the same release passes: --skip-existing passes over a version already published, and
+# --wait returns once the indexes are published, failing the job (exit 5) when one fails to.
+name: Packages
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      PKGYARD_SERVER: https://pkgs.example.com
+      PKGYARD_TOKEN: ${{ secrets.PKGYARD_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+
+      # Whatever makes the packages, nfpm, goreleaser, dpkg-buildpackage, into dist/.
+      - name: Build the packages
+        run: make packages
+
+      - uses: actions/setup-go@v6
+        with: { go-version: '1.27.4' }
+
+      - name: Install the pkgyard CLI
+        run: go install github.com/yousysadmin/pkgyard/cmd/pkgyard@latest
+
+      - name: Publish
+        run: |
+          pkgyard push stable --dist bookworm --skip-existing --wait dist/*.deb
+          pkgyard push stable-rpm --dist el9 --skip-existing --wait dist/*.rpm

@@ -1,0 +1,37 @@
+# The default linter set, which is errcheck, govet, ineffassign,
+# staticcheck and unused, plus the extras below.
+# This runs on every `task check`, so a linter earns its place by catching something the
+# compiler does not.
+version: "2"
+
+linters:
+  default: standard
+
+  # Vendored modules are not ours to lint.
+  exclusions:
+    paths:
+      - vendor/
+
+  enable:
+    - bodyclose
+    - rowserrcheck
+    - sqlclosecheck
+    - errorlint
+    - copyloopvar
+    - durationcheck
+    - intrange
+    # Newer standard library and language forms (maps.Copy, slices.Contains, SplitSeq), the checks
+    # go fix applies, so new code is written the current way.
+    - modernize
+    - misspell
+    - nolintlint
+    - unconvert
+    - wastedassign
+
+  settings:
+    staticcheck:
+      checks:
+        - all
+        # QF1001 rewrites a negated range check into two comparisons,
+        # which is harder to read. Declined rather than worked around.
+        - -QF1001

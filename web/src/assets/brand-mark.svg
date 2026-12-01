@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- The pkgyard mark: a package, a crate with tape across its lid, inside a rounded tile,
+       drawn so it takes currentColor from wherever it sits, the tape in the accent. mark-small is
+       the heavier variant for use below about 20px, with a solid lid. -->
+  <symbol id="mark" viewBox="0 0 32 32">
+    <rect x="2.5" y="2.5" width="27" height="27" rx="7" fill="none" stroke="currentColor" stroke-width="1.75"/>
+    <path d="M16 7.25 24.25 11.75v9.5L16 25.75l-8.25-4.5v-9.5zM7.75 11.75 16 16.25l8.25-4.5M16 16.25v9.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M11.875 9.5 20.125 14" fill="none" stroke="var(--accent-fg, currentColor)" stroke-width="2.25" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="mark-small" viewBox="0 0 32 32">
+    <rect x="2" y="2" width="28" height="28" rx="8" fill="none" stroke="currentColor" stroke-width="3"/>
+    <path d="M16 7.25 24.25 11.75 16 16.25 7.75 11.75z" fill="var(--accent-fg, currentColor)"/>
+    <path d="M16 7.25 24.25 11.75v9.5L16 25.75l-8.25-4.5v-9.5zM16 16.25v9.5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </symbol>
+</svg>

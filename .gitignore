@@ -1,0 +1,22 @@
+# Local config beside the binary.
+/pkgyard.yaml
+
+# Build artifacts
+bin/
+/dist/
+web/dist/*
+!web/dist/.gitkeep
+web/node_modules/
+
+# Local dev stack: Postgres files and blobs (see compose.yaml)
+/dev-data/
+/data/
+
+# A filled-in environment file. The .example stays tracked.
+.env
+
+# OS and editor noise
+.DS_Store
+*.log
+.idea/
+.playwright-mcp/

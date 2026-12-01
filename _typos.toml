@@ -1,0 +1,25 @@
+# typos configuration - suppress false positives
+# https://github.com/crate-ci/typos/blob/master/docs/reference.md
+#
+# No locale: the documentation writes British English (enrol, recognise).
+
+[files]
+extend-exclude = [
+    "go.sum",
+    "**/package-lock.json",
+    "web/dist/***",
+    "vendor/***",
+]
+
+[default.extend-words]
+# Real words typos splits wrongly: PNGs, look-alikes.
+PN = "PN"
+alikes = "alikes"
+# COSE, the WebAuthn public key encoding.
+COSE = "COSE"
+# fpr, the fingerprint record of gpg --with-colons.
+fpr = "fpr"
+FPR = "FPR"
+
+# cloud regions
+hel = "hel"

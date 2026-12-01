@@ -1,0 +1,6 @@
+web/node_modules/
+data/
+dev-data/
+bin/
+Dockerfile
+.dockerignore

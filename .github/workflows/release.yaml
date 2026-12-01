@@ -1,0 +1,61 @@
+name: Release
+
+# A pushed version tag, v1.2.3 or v1.2.3-rc.1. goreleaser makes the GitHub release, a tag with a suffix is a
+# prerelease.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      # Full history for the changelog goreleaser writes.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v6
+        with: { go-version: '1.27.4' }
+
+      # Node builds the console, which goreleaser's hook embeds in the server.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # QEMU so the arm64 image can be built on an amd64 runner.
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Binaries, deb and rpm packages and the ghcr images of the server and the CLI, linux amd64 and arm64, from
+      # .goreleaser.yml.
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: '~> v2'
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # pkgyard published by pkgyard, when the repository names a server to publish to.
+      - name: Publish the packages to pkgyard
+        if: ${{ vars.PKGYARD_SERVER != '' }}
+        env:
+          PKGYARD_SERVER: ${{ vars.PKGYARD_SERVER }}
+          PKGYARD_TOKEN: ${{ secrets.PKGYARD_TOKEN }}
+          PKGYARD_CHANNEL: ${{ contains(github.ref_name, '-') && 'testing' || 'stable' }}
+        run: |
+          go build -o /usr/local/bin/pkgyard ./cmd/pkgyard
+          bash scripts/publish-self.sh dist

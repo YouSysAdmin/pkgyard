@@ -1,0 +1,381 @@
+package blob
+
+import (
+	"cmp"
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/yousysadmin/pkgyard/internal/core/awsapi"
+	"github.com/yousysadmin/pkgyard/internal/core/netproxy"
+)
+
+// S3Config is where blobs live in S3 or an S3 compatible store. With no keys the store looks
+// in the environment (AWS_ACCESS_KEY_ID and friends) and then asks the EC2 instance metadata service,
+// so a server on an instance with a role needs no secret at all.
+type S3Config struct {
+	Bucket string
+	Prefix string
+	Region string
+
+	// Endpoint is set for MinIO, R2 and the like, e.g. http://minio:9000. Empty means AWS.
+	Endpoint string
+
+	// PathStyle puts the bucket in the path instead of the host name, which most compatible stores need.
+	// Forced on with an Endpoint.
+	PathStyle bool
+
+	AccessKeyID     string
+	SecretAccessKey string
+	SessionToken    string
+}
+
+// S3 stores blobs as <prefix><first two of the hash>/<hash>, as FS does. Signed with SigV4 over net/http, so the server carries no AWS SDK.
+type S3 struct {
+	cfg    S3Config
+	base   *url.URL
+	client *http.Client
+	creds  *awsapi.Provider
+}
+
+// NewS3 validates the config and checks the bucket answers.
+func NewS3(ctx context.Context, cfg S3Config) (*S3, error) {
+	if cfg.Bucket == "" {
+		return nil, errors.New("s3: bucket is required")
+	}
+
+	cfg.Region = cmp.Or(cfg.Region, "us-east-1")
+
+	var base *url.URL
+	var err error
+	switch {
+	case cfg.Endpoint != "":
+		cfg.PathStyle = true
+		base, err = url.Parse(strings.TrimRight(cfg.Endpoint, "/"))
+	case cfg.PathStyle:
+		base, err = url.Parse("https://s3." + cfg.Region + ".amazonaws.com")
+	default:
+		base, err = url.Parse("https://" + cfg.Bucket + ".s3." + cfg.Region + ".amazonaws.com")
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("s3: endpoint: %w", err)
+	}
+
+	s := &S3{
+		cfg:    cfg,
+		base:   base,
+		client: netproxy.Client(10 * time.Minute),
+		creds:  &awsapi.Provider{Static: awsapi.Credentials{AccessKeyID: cfg.AccessKeyID, SecretAccessKey: cfg.SecretAccessKey, Token: cfg.SessionToken}},
+	}
+
+	// A HEAD on the bucket fails fast on a typo, bad keys or no network, at boot rather than at the first upload.
+	resp, err := s.do(ctx, http.MethodHead, "", nil, awsapi.EmptySHA256, 0)
+	if err != nil {
+		return nil, fmt.Errorf("s3: bucket %s: %w", cfg.Bucket, err)
+	}
+
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("s3: bucket %s answered %s", cfg.Bucket, resp.Status)
+	}
+
+	return s, nil
+}
+
+func (s *S3) objectURL(key string) *url.URL {
+	u := *s.base
+	if s.cfg.PathStyle {
+		u.Path = "/" + s.cfg.Bucket
+	} else {
+		u.Path = ""
+	}
+
+	if key != "" {
+		u.Path += "/" + key
+	} else if !s.cfg.PathStyle {
+		u.Path = "/"
+	}
+
+	return &u
+}
+
+func (s *S3) key(hash string) string { return s.cfg.Prefix + shard(hash) }
+
+// Locate is the blob's object as an s3:// URL.
+func (s *S3) Locate(hash string) string { return "s3://" + s.cfg.Bucket + "/" + s.key(hash) }
+
+// do sends one signed request about an object, the bucket for an empty key.
+func (s *S3) do(ctx context.Context, method, key string, body io.Reader, payloadHash string, size int64) (*http.Response, error) {
+	return s.send(ctx, method, s.objectURL(key), body, payloadHash, size)
+}
+
+func (s *S3) send(ctx context.Context, method string, u *url.URL, body io.Reader, payloadHash string, size int64) (*http.Response, error) {
+	return s.sendWith(ctx, method, u, body, payloadHash, size, nil)
+}
+
+// sendWith is send with headers of the request's own, set before it is signed.
+func (s *S3) sendWith(ctx context.Context, method string, u *url.URL, body io.Reader, payloadHash string, size int64,
+	headers map[string]string,
+) (*http.Response, error) {
+	creds, err := s.creds.Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	// An empty body goes as NoBody: a reader with a zero length is sent chunked, without the Content-Length S3 needs.
+	if body != nil && size == 0 {
+		body = http.NoBody
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	if body != nil {
+		req.ContentLength = size
+	}
+
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+
+	awsapi.Sign(req, creds, s.cfg.Region, "s3", payloadHash, time.Now())
+
+	return s.client.Do(req)
+}
+
+// Put spools the body to a temp file while hashing it, because the key is the hash and S3 wants the length up front.
+// An object that already exists is uploaded again, which refreshes its Last-Modified for the sweep.
+func (s *S3) Put(ctx context.Context, r io.Reader) (string, int64, error) {
+	tmp, hash, n, err := spool(ctx, "", "pkgyard-blob-*", r)
+	if err != nil {
+		return "", 0, err
+	}
+
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+	}()
+
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return "", 0, err
+	}
+
+	resp, err := s.do(ctx, http.MethodPut, s.key(hash), tmp, hash, n)
+	if err != nil {
+		return "", 0, err
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, s3Error("put", hash, resp)
+	}
+
+	return hash, n, nil
+}
+
+// Open streams a blob, the body until ctx ends.
+func (s *S3) Open(ctx context.Context, hash string) (io.ReadCloser, int64, error) {
+	if !ValidHash(hash) {
+		return nil, 0, fmt.Errorf("%w: bad hash %q", ErrNotFound, hash)
+	}
+
+	resp, err := s.do(ctx, http.MethodGet, s.key(hash), nil, awsapi.EmptySHA256, 0)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return resp.Body, resp.ContentLength, nil
+	case http.StatusNotFound:
+		_ = resp.Body.Close()
+
+		return nil, 0, ErrNotFound
+	default:
+		defer func() { _ = resp.Body.Close() }()
+
+		return nil, 0, s3Error("get", hash, resp)
+	}
+}
+
+// OpenRange asks the object for length bytes from offset.
+func (s *S3) OpenRange(ctx context.Context, hash string, offset, length int64) (io.ReadCloser, error) {
+	if !ValidHash(hash) {
+		return nil, fmt.Errorf("%w: bad hash %q", ErrNotFound, hash)
+	}
+
+	resp, err := s.sendWith(ctx, http.MethodGet, s.objectURL(s.key(hash)), nil, awsapi.EmptySHA256, 0,
+		map[string]string{"Range": fmt.Sprintf("bytes=%d-%d", offset, offset+length-1)})
+	if err != nil {
+		return nil, err
+	}
+
+	switch resp.StatusCode {
+	case http.StatusPartialContent, http.StatusOK:
+		if resp.StatusCode == http.StatusOK {
+			// A store that ignored the range sends the whole object, the part is read out of it.
+			if _, err := io.CopyN(io.Discard, resp.Body, offset); err != nil {
+				_ = resp.Body.Close()
+
+				return nil, err
+			}
+		}
+
+		return limitedCloser{io.LimitReader(resp.Body, length), resp.Body}, nil
+	case http.StatusNotFound:
+		_ = resp.Body.Close()
+
+		return nil, ErrNotFound
+	default:
+		defer func() { _ = resp.Body.Close() }()
+
+		return nil, s3Error("get", hash, resp)
+	}
+}
+
+// Stat asks with a HEAD.
+func (s *S3) Stat(ctx context.Context, hash string) (Info, error) {
+	if !ValidHash(hash) {
+		return Info{}, ErrNotFound
+	}
+
+	resp, err := s.do(ctx, http.MethodHead, s.key(hash), nil, awsapi.EmptySHA256, 0)
+	if err != nil {
+		return Info{}, err
+	}
+
+	_ = resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		modified, err := http.ParseTime(resp.Header.Get("Last-Modified"))
+		if err != nil {
+			return Info{}, fmt.Errorf("s3: head %s: last modified: %w", hash, err)
+		}
+
+		return Info{Hash: hash, Size: resp.ContentLength, ModTime: modified}, nil
+	case http.StatusNotFound:
+		return Info{}, ErrNotFound
+	default:
+		return Info{}, fmt.Errorf("s3: head %s: %s", hash, resp.Status)
+	}
+}
+
+// listPage is one answer of ListObjectsV2.
+type listPage struct {
+	Contents []struct {
+		Key          string
+		Size         int64
+		LastModified time.Time
+	}
+	IsTruncated           bool
+	NextContinuationToken string
+}
+
+// List pages through the objects under the prefix, a key of another shape is another tenant's of the bucket. S3
+// lists keys in byte order, which the shard directory keeps the hash order.
+func (s *S3) List(ctx context.Context, fn func(Info) error) error {
+	token := ""
+	for {
+		q := url.Values{"list-type": {"2"}}
+		if s.cfg.Prefix != "" {
+			q.Set("prefix", s.cfg.Prefix)
+		}
+
+		if token != "" {
+			q.Set("continuation-token", token)
+		}
+
+		u := s.objectURL("")
+		u.RawQuery = q.Encode()
+
+		page, err := s.listPage(ctx, u)
+		if err != nil {
+			return err
+		}
+
+		for _, o := range page.Contents {
+			rest, ok := strings.CutPrefix(o.Key, s.cfg.Prefix)
+			dir, hash, _ := strings.Cut(rest, "/")
+			if !ok || !ValidHash(hash) || dir != hash[:2] {
+				continue
+			}
+
+			if err := fn(Info{Hash: hash, Size: o.Size, ModTime: o.LastModified}); err != nil {
+				return err
+			}
+		}
+
+		if !page.IsTruncated || page.NextContinuationToken == "" {
+			return nil
+		}
+
+		token = page.NextContinuationToken
+	}
+}
+
+func (s *S3) listPage(ctx context.Context, u *url.URL) (*listPage, error) {
+	resp, err := s.send(ctx, http.MethodGet, u, nil, awsapi.EmptySHA256, 0)
+	if err != nil {
+		return nil, err
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, s3Error("list", s.cfg.Prefix, resp)
+	}
+
+	var page listPage
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 64<<20)).Decode(&page); err != nil {
+		return nil, fmt.Errorf("s3: list: %w", err)
+	}
+
+	return &page, nil
+}
+
+// Delete removes a blob, a missing one included.
+func (s *S3) Delete(ctx context.Context, hash string) error {
+	if !ValidHash(hash) {
+		return nil
+	}
+
+	resp, err := s.do(ctx, http.MethodDelete, s.key(hash), nil, awsapi.EmptySHA256, 0)
+	if err != nil {
+		return err
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
+		return s3Error("delete", hash, resp)
+	}
+
+	return nil
+}
+
+func s3Error(op, hash string, resp *http.Response) error {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+
+	return fmt.Errorf("s3: %s %s: %s: %s", op, hash, resp.Status, strings.TrimSpace(string(body)))
+}
+
+// PresignGet is a URL that reads the blob straight from the bucket, without credentials, until ttl passes.
+func (s *S3) PresignGet(ctx context.Context, hash string, ttl time.Duration) (string, error) {
+	creds, err := s.creds.Get(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	return awsapi.Presign(http.MethodGet, s.objectURL(s.key(hash)), creds, s.cfg.Region, "s3", ttl, time.Now()), nil
+}

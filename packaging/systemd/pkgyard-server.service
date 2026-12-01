@@ -1,0 +1,31 @@
+# The pkgyard server. Fill /etc/pkgyard/pkgyard.yaml and /etc/pkgyard/server.env first, then
+# systemctl enable --now pkgyard-server
+#
+# --init applies pending database migrations at start. Of several servers on one database exactly one keeps it,
+# the others take a drop-in (systemctl edit pkgyard-server) that clears ExecStart and sets it again without --init.
+[Unit]
+Description=pkgyard package repository server
+Documentation=https://github.com/yousysadmin/pkgyard
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/pkgyard-server serve --init --config /etc/pkgyard/pkgyard.yaml
+# The secrets, PKGYARD_DATABASE_DSN, PKGYARD_AUTH_JWT_SECRET and PKGYARD_CRYPTO_ENCRYPTION_KEY, kept out of
+# pkgyard.yaml.
+EnvironmentFile=-/etc/pkgyard/server.env
+User=pkgyard
+Group=pkgyard
+# The fs blob store (storage.fs_path, data/blobs by default) is relative to it.
+WorkingDirectory=/var/lib/pkgyard
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/pkgyard
+
+[Install]
+WantedBy=multi-user.target

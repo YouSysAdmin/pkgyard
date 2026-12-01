@@ -1,0 +1,254 @@
+# Run `task` with no arguments for the list. Install go-task from
+# https://taskfile.dev - every task below is plain sh.
+version: "3"
+
+vars:
+  VERSION:
+    sh: 'echo "${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo devel)}"'
+  LDFLAGS: "-s -w -X github.com/yousysadmin/pkgyard/pkg.Version={{.VERSION}}"
+
+  PG_PORT: '{{.PKGYARD_PG_PORT | default "5532"}}'
+  S3_PORT: '{{.PKGYARD_S3_PORT | default "9100"}}'
+  DEV_DSN: "postgres://pkgyard:pkgyard@localhost:{{.PG_PORT}}/pkgyard?sslmode=disable"
+  DEV_TEST_DSN: "postgres://pkgyard:pkgyard@localhost:{{.PG_PORT}}/pkgyard_test?sslmode=disable"
+
+tasks:
+  default:
+    desc: List the tasks
+    silent: true
+    cmds:
+      - task --list
+
+  # Sequential cmds rather than deps, because deps run in PARALLEL and
+  # the binary embeds what the step before it produces.
+  build:
+    desc: Console and the two binaries (bin/pkgyard, bin/pkgyard-server)
+    cmds:
+      - task: web
+      - task: binary
+
+  # The console build empties web/dist, which deletes the committed
+  # .gitkeep. That placeholder is what lets `go build` compile without a
+  # frontend build (go:embed needs a match), so put it back.
+  web:
+    desc: Build the console into web/dist
+    dir: web
+    cmds:
+      - npm ci
+      - npm run build
+      - touch dist/.gitkeep
+
+  binary:
+    desc: Build bin/pkgyard (operator CLI) and bin/pkgyard-server
+    env:
+      CGO_ENABLED: "0"
+    cmds:
+      - go build -ldflags "{{.LDFLAGS}}" -o bin/pkgyard ./cmd/pkgyard
+      - go build -ldflags "{{.LDFLAGS}}" -o bin/pkgyard-server ./cmd/pkgyard-server
+
+  dev-up:
+    desc: Start the dev Postgres and wait until it answers
+    cmds:
+      - docker compose up -d --wait
+
+  dev-down:
+    desc: Stop the dev stack, keeping the data in dev-data
+    cmds:
+      - docker compose down
+
+  # Drops every dev and test row, for a database left in a state the migrations do not lead to.
+  db-reset:
+    desc: Drop and recreate the dev and test databases on the running dev Postgres
+    cmds:
+      - docker compose exec -T postgres psql -U pkgyard -d postgres -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS pkgyard_test WITH (FORCE)" -c "DROP DATABASE IF EXISTS pkgyard WITH (FORCE)" -c "CREATE DATABASE pkgyard OWNER pkgyard" -c "CREATE DATABASE pkgyard_test OWNER pkgyard"
+
+  test:
+    desc: Go tests - the store tests SKIP without a database, see test-db
+    cmds:
+      - go test ./... {{.CLI_ARGS}}
+
+  test-db:
+    desc: Go tests against the pkgyard_test database
+    env:
+      PKGYARD_TEST_DSN: "{{.DEV_TEST_DSN}}"
+    cmds:
+      - go test ./... {{.CLI_ARGS}}
+
+  test-s3:
+    desc: Start rustfs (compose profile s3), create the test bucket, run the S3 blob store test on it
+    cmds:
+      - docker compose --profile s3 up -d rustfs
+      - |
+        for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:{{.S3_PORT}}/ && break; sleep 1; done
+        curl -s -o /dev/null -X PUT --aws-sigv4 "aws:amz:us-east-1:s3" --user pkgyardkey:pkgyardsecret http://127.0.0.1:{{.S3_PORT}}/pkgyard-test
+      - PKGYARD_TEST_S3=http://pkgyardkey:pkgyardsecret@127.0.0.1:{{.S3_PORT}}/pkgyard-test go test -count=1 -run S3 -v ./internal/core/blob/ ./internal/servercli/
+
+  test-replica:
+    desc: Start a primary and a streaming replica (compose profile replica), run the read replica test on them
+    cmds:
+      - docker compose --profile replica up -d --wait pg-primary pg-replica
+      - PKGYARD_TEST_DSN="postgres://pkgyard:pkgyard@127.0.0.1:${PKGYARD_PG_PRIMARY_PORT:-5542}/pkgyard?sslmode=disable" PKGYARD_TEST_REPLICA_DSN="postgres://pkgyard:pkgyard@127.0.0.1:${PKGYARD_PG_REPLICA_PORT:-5543}/pkgyard?sslmode=disable" go test -count=1 -run Replica -v ./internal/database/postgres/
+
+  vet:
+    desc: go vet
+    cmds:
+      - go vet ./...
+
+  # Lists what is unformatted and does NOT fail on it.
+  fmt:
+    desc: List unformatted Go files
+    cmds:
+      - gofmt -l internal cmd pkg tests
+
+  lint:
+    desc: golangci-lint
+    cmds:
+      - golangci-lint run ./...
+
+  check:
+    desc: vet, lint, tests, gofmt, plus the console type-check and format
+    cmds:
+      - task: vet
+      - task: lint
+      - task: test
+      - task: fmt
+      - task: type-check
+      - task: format-check
+      - task: docs-format-check
+
+  type-check:
+    desc: vue-tsc over the console
+    dir: web
+    cmds:
+      - npm run type-check
+
+  # Checked rather than applied, the same way gofmt is.
+  format-check:
+    desc: prettier over the console (npm run format writes)
+    dir: web
+    cmds:
+      - npm run format-check
+
+  # Needs the dev Postgres (task dev-up) and Docker.
+  e2e-apt:
+    desc: apt end to end, a Debian container installing from a public and a private repository
+    cmds:
+      - bash scripts/e2e-apt.sh
+
+  e2e-rpm:
+    desc: rpm end to end, a Rocky container installing from a public and a private repository
+    cmds:
+      - bash scripts/e2e-rpm.sh
+
+  e2e-arch:
+    desc: pacman end to end, an Arch container installing from a public and a private repository
+    cmds:
+      - bash scripts/e2e-arch.sh
+
+  e2e-apk:
+    desc: apk end to end, an Alpine container installing from a public and a private repository
+    cmds:
+      - bash scripts/e2e-apk.sh
+
+  e2e-multiarch:
+    desc: Several architectures end to end, amd64 and arm64 containers installing from repositories of arm64 packages
+    cmds:
+      - bash scripts/e2e-multiarch.sh
+
+  e2e-gem:
+    desc: gem mirror end to end, Bundler through a private repository mirroring rubygems.org, needs the internet
+    cmds:
+      - bash scripts/e2e-gem.sh
+
+  e2e-npm:
+    desc: npm end to end, npm and yarn publishing to and installing from a registry mirroring npmjs, needs the internet
+    cmds:
+      - bash scripts/e2e-npm.sh
+
+  e2e-osmirror:
+    desc: OS mirrors end to end, Alpine and Debian security through system repositories mirroring them, needs the internet
+    cmds:
+      - bash scripts/e2e-osmirror.sh
+
+  e2e-oci:
+    desc: OCI end to end, the docker CLI of this machine pushing and pulling images of two architectures, private and public
+    cmds:
+      - bash scripts/e2e-oci.sh
+
+  e2e-pypi:
+    desc: pypi end to end, twine uploading to and pip and uv installing from an index mirroring pypi.org, needs the internet
+    cmds:
+      - bash scripts/e2e-pypi.sh
+
+  # The packages goreleaser would release, built into dist/ without publishing.
+  release-snapshot:
+    desc: Build the release locally, binaries and packages into dist/, nothing published
+    cmds:
+      - goreleaser release --snapshot --clean --skip=publish,docker
+
+  # Needs a dist/ of release-snapshot, the dev Postgres and Docker.
+  e2e-self:
+    desc: pkgyard published by pkgyard, the snapshot's packages installed in Debian and Rocky
+    cmds:
+      - bash scripts/e2e-self.sh {{if .CLI_ARGS}}{{.CLI_ARGS}}{{else}}dist{{end}}
+
+  # Every client in turn, each against its own fresh database.
+  e2e:
+    desc: Every end to end run, apt, rpm, pacman and apk
+    cmds:
+      - task: e2e-apt
+      - task: e2e-rpm
+      - task: e2e-arch
+      - task: e2e-apk
+      - task: e2e-multiarch
+      - task: e2e-gem
+      - task: e2e-npm
+      - task: e2e-pypi
+      - task: e2e-oci
+      - task: e2e-osmirror
+
+  # The Markdown is laid out by prettier, the console's own copy.
+  docs-format:
+    desc: prettier over the Markdown (writes)
+    cmds:
+      - web/node_modules/.bin/prettier --parser markdown -w README.md docs
+
+  docs-format-check:
+    desc: prettier over the Markdown (task docs-format writes)
+    cmds:
+      - web/node_modules/.bin/prettier --parser markdown --check README.md docs
+
+  hooks:
+    desc: Install the git hooks (lefthook from PATH)
+    cmds:
+      - lefthook install
+
+  docker:
+    desc: Build the container images, pkgyard-server and the pkgyard CLI
+    cmds:
+      - docker build --target server --build-arg VERSION={{.VERSION}} -t pkgyard-server:{{.VERSION}} .
+      - docker build --target cli --build-arg VERSION={{.VERSION}} -t pkgyard:{{.VERSION}} .
+
+  run:
+    desc: Run the server against the dev stack (:3000)
+    env:
+      PKGYARD_DATABASE_DSN: "{{.DEV_DSN}}"
+      PKGYARD_AUTH_JWT_SECRET: dev-only-jwt-secret-not-for-production
+      PKGYARD_CRYPTO_ENCRYPTION_KEY: dev-only-encryption-key-not-for-production-32b
+      PKGYARD_LOGGING_FORMAT: text
+      # A webhook receiver on this machine is a private address.
+      PKGYARD_WEBHOOKS_ALLOW_PRIVATE: "true"
+      # Proxies to pick in the console, nothing listens at them: an upstream sent through one fails.
+      PKGYARD_OUTBOUND_PROXIES: "eu=http://proxy-eu.example.internal:3128,cn=socks5h://proxy-cn.example.internal:1080"
+    cmds:
+      - go run ./cmd/pkgyard-server serve --init
+
+  set-password:
+    desc: Set the dev admin, admin@example.com with password 0123456789012, on the dev database
+    env:
+      PKGYARD_DATABASE_DSN: "{{.DEV_DSN}}"
+      PKGYARD_AUTH_JWT_SECRET: dev-only-jwt-secret-not-for-production
+      PKGYARD_CRYPTO_ENCRYPTION_KEY: dev-only-encryption-key-not-for-production-32b
+      PKGYARD_LOGGING_FORMAT: text
+    cmds:
+      - go run ./cmd/pkgyard-server set-password --email admin@example.com --password 0123456789012

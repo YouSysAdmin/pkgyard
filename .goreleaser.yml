@@ -1,0 +1,161 @@
+version: 2
+
+project_name: pkgyard
+
+# The console is EMBEDDED in pkgyard-server, so it has to exist before the Go build runs. The touch afterwards puts
+# back the .gitkeep each build deletes, without which a plain `go build` in a clean checkout has nothing for
+# go:embed to match.
+before:
+  hooks:
+    - go mod download
+    - sh -c 'cd web && npm ci && npm run build && touch dist/.gitkeep'
+
+release:
+  prerelease: auto
+
+env:
+  - CGO_ENABLED=0
+
+builds:
+  # The operator and CI CLI, on the machines operators and pipelines work from.
+  - id: pkgyard
+    main: ./cmd/pkgyard
+    binary: pkgyard
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/yousysadmin/pkgyard/pkg.Version={{ .Version }}
+
+  # The server, with the console inside.
+  - id: pkgyard-server
+    main: ./cmd/pkgyard-server
+    binary: pkgyard-server
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/yousysadmin/pkgyard/pkg.Version={{ .Version }}
+
+archives:
+  - id: pkgyard
+    ids: [pkgyard]
+    name_template: >-
+      {{ .Binary }}_v{{ .Version }}_{{- .Os }}_{{- .Arch }}
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
+      - README.md
+  - id: pkgyard-server
+    ids: [pkgyard-server]
+    name_template: >-
+      {{ .Binary }}_v{{ .Version }}_{{- .Os }}_{{- .Arch }}
+    files:
+      - README.md
+      - examples/pkgyard.yaml
+      - packaging/systemd/pkgyard-server.service
+
+# deb and rpm packages of the CLI and the server, published to a pkgyard by scripts/publish-self.sh.
+nfpms:
+  - id: pkgyard
+    package_name: pkgyard
+    ids: [pkgyard]
+    vendor: YouSysAdmin
+    homepage: https://github.com/yousysadmin/pkgyard
+    maintainer: YouSysAdmin <git@sysalex.com>
+    description: pkgyard package repository CLI
+    formats: [deb, rpm]
+    bindir: /usr/bin
+
+  # The server: the unit, its account and a config to fill in. Installed, not started, see the post-install message.
+  - id: pkgyard-server
+    package_name: pkgyard-server
+    ids: [pkgyard-server]
+    vendor: YouSysAdmin
+    homepage: https://github.com/yousysadmin/pkgyard
+    maintainer: YouSysAdmin <git@sysalex.com>
+    description: pkgyard package repository server, apt, rpm, pacman and apk
+    formats: [deb, rpm]
+    bindir: /usr/bin
+    contents:
+      - src: packaging/systemd/pkgyard-server.service
+        dst: /usr/lib/systemd/system/pkgyard-server.service
+      - src: packaging/pkgyard-server/sysusers.conf
+        dst: /usr/lib/sysusers.d/pkgyard-server.conf
+      - src: examples/pkgyard.yaml
+        dst: /etc/pkgyard/pkgyard.yaml
+        type: config|noreplace
+        file_info:
+          mode: 0640
+      - src: packaging/pkgyard-server/server.env
+        dst: /etc/pkgyard/server.env
+        type: config|noreplace
+        file_info:
+          mode: 0640
+      - dst: /var/lib/pkgyard
+        type: dir
+        file_info:
+          mode: 0750
+    scripts:
+      postinstall: packaging/nfpm/server-postinstall.sh
+      preremove: packaging/nfpm/server-preremove.sh
+
+checksum:
+  name_template: "checksums.sha256"
+
+snapshot:
+  version_template: "{{ .Version }}-devel"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"
+
+# The images copy the binaries goreleaser already built rather than building from source again.
+dockers_v2:
+  # The server, with the CLI beside it for a docker exec.
+  - id: pkgyard-server
+    ids: [pkgyard-server, pkgyard]
+    images:
+      - ghcr.io/yousysadmin/pkgyard-server
+    tags:
+      - "{{ .Version }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}.{{ .Minor }}{{ end }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    dockerfile: Dockerfile.release
+    labels:
+      org.opencontainers.image.title: pkgyard-server
+      org.opencontainers.image.description: Package repository server for apt, rpm, pacman and apk
+      org.opencontainers.image.source: https://github.com/yousysadmin/pkgyard
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .Date }}"
+
+  # The CLI alone, for pipelines that publish packages.
+  - id: pkgyard
+    ids: [pkgyard]
+    images:
+      - ghcr.io/yousysadmin/pkgyard
+    tags:
+      - "{{ .Version }}"
+      - "{{ if not .Prerelease }}v{{ .Major }}.{{ .Minor }}{{ end }}"
+      - "{{ if not .Prerelease }}latest{{ end }}"
+    platforms:
+      - linux/amd64
+      - linux/arm64
+    dockerfile: Dockerfile.release-cli
+    labels:
+      org.opencontainers.image.title: pkgyard
+      org.opencontainers.image.description: pkgyard CLI, publishes packages to a pkgyard server
+      org.opencontainers.image.source: https://github.com/yousysadmin/pkgyard
+      org.opencontainers.image.version: "{{ .Version }}"
+      org.opencontainers.image.revision: "{{ .FullCommit }}"
+      org.opencontainers.image.created: "{{ .Date }}"

@@ -1,0 +1,153 @@
+import { defineStore } from 'pinia'
+import { computed, ref } from 'vue'
+import { authApi } from '../api/auth'
+import { USER_KEY } from '../api/client'
+import type { ProjectAccess, User } from '../api/types'
+
+// The session lives in an HttpOnly cookie the browser attaches to every same-origin request,
+// so there is no token to hold here. USER_KEY caches the profile only so a reload can render before
+// /auth/me resolves - it is not a credential.
+
+// A corrupt cache is not a reason to lose the console.
+//
+// A half-written value (an interrupted write, another tab, an extension)
+// would throw inside Pinia initialisation and blank the whole app on every load.
+// It is a cache of a profile - the cookie is the session - so the right answer to unreadable
+// is to drop it and let the next request refill it.
+//
+// A cache written by an OLDER BUILD does not throw, it parses cleanly
+// and answers `undefined` to whatever field that build did not have.
+// The profile is re-fetched only when there is NONE, so the shape is checked rather than assumed:
+// an object that does not carry what this build reads is not a profile this build can use.
+function cachedUser(): User | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(localStorage.getItem(USER_KEY) || 'null')
+  } catch {
+    localStorage.removeItem(USER_KEY)
+
+    return null
+  }
+
+  if (!parsed || typeof parsed !== 'object') return null
+
+  const u = parsed as Partial<User>
+  if (typeof u.id !== 'string' || typeof u.email !== 'string' || typeof u.role !== 'string') {
+    localStorage.removeItem(USER_KEY)
+
+    return null
+  }
+
+  return u as User
+}
+
+export const useAuthStore = defineStore('auth', () => {
+  const user = ref<User | null>(cachedUser())
+
+  // From /auth/me: the installation holds this account to enrolling a second factor,
+  // and how many recovery codes it has left.
+  const secondFactorRequired = ref(false)
+  const recoveryCodes = ref<number | null>(null)
+
+  // The projects this account reaches and what it may do in each, from /auth/me.
+  // Empty until the first answer.
+  const projects = ref<ProjectAccess[]>([])
+  const projectsLoaded = ref(false)
+
+  const isAuthenticated = computed(() => !!user.value)
+  const isAdmin = computed(() => user.value?.role === 'admin')
+
+  /**
+   * The password step. Answers the second step the server asks for, or
+   * null when the session is open already.
+   */
+  async function login(email: string, password: string) {
+    const res = await authApi.login(email, password)
+    if (res.data.user) setUser(res.data.user)
+
+    return res.data.second_factor ?? null
+  }
+
+  function setUser(u: User) {
+    user.value = u
+    localStorage.setItem(USER_KEY, JSON.stringify(u))
+  }
+
+  // clearSession drops client state only. The 401 interceptor relies on this:
+  // calling logout() there would fire another request that 401s in turn.
+  function clearSession() {
+    user.value = null
+    localStorage.removeItem(USER_KEY)
+  }
+
+  async function logout() {
+    try {
+      await authApi.logout()
+    } catch {
+      /* the session is gone either way */
+    }
+    clearSession()
+  }
+
+  /** Ask the server who this is, and store the answer. */
+  async function loadUser() {
+    const res = await authApi.me()
+    if (res.data.user) setUser(res.data.user)
+    secondFactorRequired.value = res.data.second_factor_required
+    recoveryCodes.value = res.data.recovery_codes ?? null
+    projects.value = res.data.projects ?? []
+    projectsLoaded.value = true
+  }
+
+  // The gate before a protected page, where there is nothing cached to fall back on:
+  // a failure here means the console cannot say who this is, so it must
+  // not carry on as though it could.
+  async function fetchUser() {
+    try {
+      await loadUser()
+    } catch {
+      clearSession()
+    }
+  }
+
+  // Once per document. A profile refresh per navigation would be a request for something that
+  // changes about as often as the person signs in.
+  let refreshPending: Promise<void> | null = null
+
+  /**
+   * Bring the cached profile up to date, at most once per document.
+   *
+   * A failure is SWALLOWED, deliberately, where the gate above clears
+   * the session on one. There is a cached profile here and the page is
+   * already rendered from it, so a flaky network would otherwise sign
+   * somebody out mid-session for no reason. A session that is genuinely
+   * over answers 401, and the response interceptor already turns that
+   * into the login page from whichever request meets it first.
+   */
+  function refreshOnce(): Promise<void> {
+    if (!refreshPending) {
+      refreshPending = loadUser().catch(() => {
+        // The next document asks again.
+        refreshPending = null
+      })
+    }
+
+    return refreshPending
+  }
+
+  return {
+    user,
+    isAuthenticated,
+    isAdmin,
+    login,
+    logout,
+    clearSession,
+    fetchUser,
+    loadUser,
+    refreshOnce,
+    secondFactorRequired,
+    recoveryCodes,
+    projects,
+    projectsLoaded,
+  }
+})

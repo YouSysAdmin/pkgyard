@@ -1,0 +1,69 @@
+# OS mirrors
+
+A system repository can mirror one format of a distribution's repository instead of holding uploads: Debian or
+Ubuntu for apt, Fedora or Rocky for dnf, Arch Linux for pacman, Alpine for apk. Machines in a closed network then
+read their distribution from pkgyard alone, and every package crosses the internet once.
+
+```sh
+pkgyard repo create debian --upstream https://deb.debian.org/debian --upstream-format apt --public
+pkgyard repo create debian-security --upstream https://deb.debian.org/debian-security --upstream-format apt --public
+pkgyard repo create alpine --upstream https://dl-cdn.alpinelinux.org/alpine --upstream-format apk --public
+pkgyard repo create rocky --upstream https://dl.rockylinux.org/pub/rocky --upstream-format rpm --public
+pkgyard repo create arch --upstream https://geo.mirror.pkgbuild.com --upstream-format arch --public
+```
+
+The upstream is the address machines name in their sources. A mirror is served under its format's path,
+`/r/<project>/debian/apt/`, the paths below it those of the upstream, and it takes no uploads: a repository holding
+the projects' packages is a repository of its own. Each upstream is a repository with its own proxy of
+`outbound.proxies`, so one mirror reaches its upstream through a proxy and another directly.
+
+## Pointing a machine at it
+
+The indexes are served as the distribution signed them. Machines keep trusting the distribution's key, as they do
+without the mirror, and nothing is signed again. The step `pkgyard repo setup` and the console give rewrites the
+upstream's address in the sources the machine has to the mirror's, and nothing else:
+
+```sh
+sudo sed -i 's#https\?://deb\.debian\.org/debian\([[:space:]/]\|$\)#https://pkgs.example.com/r/acme/debian/apt\1#g' \
+  /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list /etc/apt/sources.list
+```
+
+`debian-security` is another address, a mirror of its own, the rewrite of `debian` leaves it alone. dnf's repository
+files have their mirrorlist and metalink commented out and their baseurl pointed at the mirror, pacman's mirrorlist
+names the mirror in the usual layout, `$repo/os/$arch`, and Alpine's repositories file has the address replaced. A
+private mirror is read with an access token, as a repository holding packages is.
+
+## What is kept, and for how long
+
+Packages, and the indexes named by their digest (apt's `by-hash`, rpm's `repodata/<digest>-*`), never change: they are
+kept for good, fetched once however many machines ask, read from the bucket by a presigned URL with
+`storage.s3.redirect`. The indexes that name them, `InRelease` and `Release`, `repomd.xml`, a pacman database,
+`APKINDEX.tar.gz`, are asked for again after five minutes with their ETag. apt and dnf read the rest by digest, so an
+update upstream between two requests never mixes indexes of two versions. While the upstream does not answer, what
+is kept is served. A redirect of the upstream, to https or to a CDN, is followed.
+
+## Keeping the indexes fresh
+
+An index is fetched when a machine asks for it. A machine that asks while the upstream does not answer gets the
+index last kept, however old. Kept fresh, a mirror fetches the indexes of its targets on a schedule too, before any
+machine asks: the signed index, and what a client reads of it, kept whatever eviction says. Machines without a way
+out then read an index of today, with no machine having asked for it first.
+
+```sh
+pkgyard repo refresh debian --target bookworm/main/amd64,bookworm-updates/main/amd64,bookworm/main/arm64
+pkgyard repo refresh rocky --target 9/BaseOS/x86_64/os,9/AppStream/x86_64/os --every 12h
+pkgyard repo refresh arch --target core/x86_64,extra/x86_64
+pkgyard repo refresh alpine --target v3.20/main/x86_64,v3.20/community/x86_64 --run
+pkgyard repo refresh debian --off
+```
+
+A target is in the format's words: dist/component/architecture for apt, the directory above `repodata` for rpm,
+repository/architecture for pacman, branch/repository/architecture for apk. A run fetches apt's `InRelease` again and
+the target's Packages and English translations by their hash, rpm's `repomd.xml`, its signature and what dnf reads
+but the file lists and changelogs (large, read on demand), pacman's database and its signature, Alpine's
+`APKINDEX.tar.gz`. It runs at once when set, then every six hours unless `--every` says otherwise, on one server at a
+time, and the indexes by hash a newer index no longer names are released to eviction. The Refresh tab shows the last
+run, the files it fetched or why it failed. Packages are fetched as machines ask for them.
+
+Settings shows what the mirror holds and clears it, `mirror.unused_after` and `mirror.max_cache_size` bound it, see
+[Mirrors](mirrors.md).

@@ -1,0 +1,332 @@
+# pkgyard.yaml with every setting of pkgyard-server at its default. Copy it next to the binary, or name it with
+# --config, and change what your installation needs: the three keys marked required, and server.public_url on
+# anything but a dev instance. Any key is overridden by the environment variable named beside it, a list by a comma
+# separated value, so secrets can stay out of the file.
+#
+# Durations take Go's form: 90s, 30m, 2h, 2160h for ninety days.
+
+server:
+  # Address the HTTP listener binds: console, REST API and the repositories.
+  # PKGYARD_SERVER_ADDR
+  addr: ":3000"
+  # How browsers and package managers reach the server. The address a repository shows, in the console
+  # and pkgyard repo setup, starts with it. An https URL makes the console cookies Secure and names
+  # them with the __Host- prefix. Empty takes the address a request came to. Empty by default.
+  # PKGYARD_SERVER_PUBLIC_URL
+  public_url: ""
+  # Load balancers in front of the console and API, addresses or CIDR ranges. A request from one
+  # counts as coming from the client in its X-Forwarded-For, for sign-in rate limits, sessions and
+  # the audit trail. Without it every client behind a balancer shares its address, and one sign-in
+  # limit. Empty by default.
+  # PKGYARD_SERVER_TRUSTED_PROXIES
+  trusted_proxies: []
+  tls:
+    # How the HTTP listener serves https: none (plain http, for a proxy in front), manual
+    # (server.tls.cert and key from disk, reloaded within a minute of a renewal), self (a certificate
+    # signed at each start by an authority made for it, for a test) or acme (Let's Encrypt or
+    # server.tls.acme.directory). Any mode but none needs an https server.public_url.
+    # PKGYARD_SERVER_TLS_MODE
+    mode: none
+    # PEM certificate file for server.tls.mode manual, with its chain. Empty by default.
+    # PKGYARD_SERVER_TLS_CERT
+    cert: ""
+    # PEM private key file for server.tls.mode manual. Empty by default.
+    # PKGYARD_SERVER_TLS_KEY
+    key: ""
+    # Names on the certificate in self and acme mode. Empty is the host of server.public_url. Empty
+    # by default.
+    # PKGYARD_SERVER_TLS_HOSTS
+    hosts: []
+    acme:
+      # Contact address of the ACME account, where expiry warnings go. Empty by default.
+      # PKGYARD_SERVER_TLS_ACME_EMAIL
+      email: ""
+      # Where the ACME account key and certificates are kept. Give it a volume, a lost cache asks
+      # for new certificates and runs into the rate limits.
+      # PKGYARD_SERVER_TLS_ACME_CACHE_DIR
+      cache_dir: data/acme
+      # Plain http listener for the HTTP-01 challenge, it redirects every other request to https.
+      # The authority reaches it on port 80.
+      # PKGYARD_SERVER_TLS_ACME_HTTP_ADDR
+      http_addr: ":80"
+      # ACME directory URL. Empty is Let's Encrypt production, its staging directory is useful for
+      # a first try. Empty by default.
+      # PKGYARD_SERVER_TLS_ACME_DIRECTORY
+      directory: ""
+  # How long reading a whole request may take, its body included: what the largest package takes over
+  # the slowest link that uploads one.
+  # PKGYARD_SERVER_READ_TIMEOUT
+  read_timeout: 30m
+
+database:
+  # Postgres connection string. Required. Required, no default.
+  # PKGYARD_DATABASE_DSN
+  dsn: ""
+  # Upper bound on open connections per server.
+  # PKGYARD_DATABASE_MAX_OPEN_CONNS
+  max_open_conns: 25
+  # Connections kept open while idle.
+  # PKGYARD_DATABASE_MAX_IDLE_CONNS
+  max_idle_conns: 25
+  # Age after which a connection is closed and replaced. Zero keeps connections forever. Empty by
+  # default.
+  # PKGYARD_DATABASE_MAX_LIFETIME
+  max_lifetime: 0s
+  # Connection strings of streaming read replicas. Lists and reports read from them, round robin,
+  # and everything else stays on database.dsn. Empty reads everything from the primary. Empty by
+  # default.
+  # PKGYARD_DATABASE_REPLICA_DSNS
+  replica_dsns: []
+  # How far behind a replica may be before its reads go elsewhere.
+  # PKGYARD_DATABASE_REPLICA_MAX_LAG
+  replica_max_lag: 10s
+  # How often each replica's health and lag are checked.
+  # PKGYARD_DATABASE_REPLICA_CHECK_INTERVAL
+  replica_check_interval: 5s
+
+# Where package files and published indexes are kept, content addressed by their sha256.
+storage:
+  # fs, a directory on this machine or a shared volume, or s3, any number of servers.
+  # PKGYARD_STORAGE_BACKEND
+  backend: fs
+  # The directory of the fs backend, relative to the working directory.
+  # PKGYARD_STORAGE_FS_PATH
+  fs_path: data/blobs
+  s3:
+    # Bucket of the s3 backend. Required with backend s3. Empty by default.
+    # PKGYARD_STORAGE_S3_BUCKET
+    bucket: ""
+    # Prepended to every key, to share a bucket. Empty by default.
+    # PKGYARD_STORAGE_S3_PREFIX
+    prefix: ""
+    # Region of the bucket. Empty is us-east-1. Empty by default.
+    # PKGYARD_STORAGE_S3_REGION
+    region: ""
+    # Endpoint of an S3 compatible store, MinIO, R2, rustfs, http://minio:9000. Empty is AWS. Empty
+    # by default.
+    # PKGYARD_STORAGE_S3_ENDPOINT
+    endpoint: ""
+    # Put the bucket in the path rather than the host name, which most compatible stores want. On with
+    # an endpoint. Empty by default.
+    # PKGYARD_STORAGE_S3_PATH_STYLE
+    path_style: false
+    # Keys of the bucket. Empty takes the environment, then the instance's role. Empty by default.
+    # PKGYARD_STORAGE_S3_ACCESS_KEY_ID
+    access_key_id: ""
+    # PKGYARD_STORAGE_S3_SECRET_ACCESS_KEY
+    secret_access_key: ""
+    # PKGYARD_STORAGE_S3_SESSION_TOKEN
+    session_token: ""
+    # Send a client reading a package to a presigned URL of the bucket rather than stream it through
+    # the server. The clients must reach the bucket then. Indexes always come through the server.
+    # Empty by default.
+    # PKGYARD_STORAGE_S3_REDIRECT
+    redirect: false
+    # How long a presigned URL works, 1m to 7 days.
+    # PKGYARD_STORAGE_S3_REDIRECT_TTL
+    redirect_ttl: 15m
+
+auth:
+  # Signing key of session tokens, at least 32 characters. Changing it signs every session out.
+  # Required, no default.
+  # PKGYARD_AUTH_JWT_SECRET
+  jwt_secret: ""
+  # The longest a console session lasts from its sign-in. Use does not extend it, the browser signs
+  # in again after.
+  # PKGYARD_AUTH_CONSOLE_SESSION_TTL
+  console_session_ttl: 24h
+  # The longest a CLI token made in the console lasts. Use does not extend it, a new token is made
+  # after.
+  # PKGYARD_AUTH_CLI_SESSION_TTL
+  cli_session_ttl: 24h
+  # With bootstrap_password, creates the first administrator on an installation with no users.
+  # Ignored once any user exists. Empty by default.
+  # PKGYARD_AUTH_BOOTSTRAP_EMAIL
+  bootstrap_email: ""
+  # Password of the bootstrap administrator. Empty by default.
+  # PKGYARD_AUTH_BOOTSTRAP_PASSWORD
+  bootstrap_password: ""
+  # Hold every local account without a second factor, an authenticator app or a passkey, on its
+  # account page until it enrols one. Accounts of the identity provider are left to it. Empty by
+  # default.
+  # PKGYARD_AUTH_REQUIRE_SECOND_FACTOR
+  require_second_factor: false
+  # The longest a service account token may be made to last, in days. A token asks for 90 by
+  # default. Zero is the default, 365.
+  # PKGYARD_AUTH_SERVICE_TOKEN_MAX_DAYS
+  service_token_max_days: 365
+  oidc:
+    # What the sign-in button calls the identity provider, "Sign in with ...".
+    # PKGYARD_AUTH_OIDC_NAME
+    name: single sign-on
+    # Issuer URL of the OpenID Connect provider, discovered at /.well-known/openid-configuration.
+    # Empty turns single sign-on off. Empty by default.
+    # PKGYARD_AUTH_OIDC_ISSUER
+    issuer: ""
+    # Client id registered at the provider. The redirect URI to register is server.public_url plus
+    # /app/api/auth/oidc/callback. Empty by default.
+    # PKGYARD_AUTH_OIDC_CLIENT_ID
+    client_id: ""
+    # Client secret registered at the provider. Empty by default.
+    # PKGYARD_AUTH_OIDC_CLIENT_SECRET
+    client_secret: ""
+    # Scopes asked for. Empty is openid, email and profile. Add the scope that releases the groups
+    # claim when group rules are used. Empty by default.
+    # PKGYARD_AUTH_OIDC_SCOPES
+    scopes: []
+    # Refuse an ID token whose email_verified is false. A sign-in links to the account with the
+    # same email, so turn it off only for a provider that hands out verified addresses alone.
+    # PKGYARD_AUTH_OIDC_REQUIRE_EMAIL_VERIFIED
+    require_email_verified: true
+    # Email domains admitted. Empty admits every domain. Empty by default.
+    # PKGYARD_AUTH_OIDC_ALLOWED_DOMAINS
+    allowed_domains: []
+    # Addresses admitted whatever the other lists say. Empty by default.
+    # PKGYARD_AUTH_OIDC_ALLOWED_EMAILS
+    allowed_emails: []
+    # Groups admitted, read from groups_claim. Empty admits every group. Empty by default.
+    # PKGYARD_AUTH_OIDC_ALLOWED_GROUPS
+    allowed_groups: []
+    # The ID token claim holding the person's groups.
+    # PKGYARD_AUTH_OIDC_GROUPS_CLAIM
+    groups_claim: groups
+    # Create an account on the first sign-in of a person the provider admits. Off, only an account
+    # an administrator created, with the same email, signs in. Empty by default.
+    # PKGYARD_AUTH_OIDC_AUTO_REGISTER
+    auto_register: false
+    # Role of an account the provider creates, admin or member, and of every provider account in
+    # none of admin_groups when they are set. What a member may do comes from the projects it
+    # belongs to.
+    # PKGYARD_AUTH_OIDC_DEFAULT_ROLE
+    default_role: member
+    # Groups whose members are administrators. When set, a provider account's role follows its
+    # groups at every sign-in. Empty by default.
+    # PKGYARD_AUTH_OIDC_ADMIN_GROUPS
+    admin_groups: []
+
+# The key that protects what is encrypted at rest: the secret halves of the signing keys and the second factors.
+crypto:
+  # At least 32 characters. Lose it and the signing keys are lost with it, change it and they cannot be
+  # opened. Required, no default.
+  # PKGYARD_CRYPTO_ENCRYPTION_KEY
+  encryption_key: ""
+
+# Where the server logs.
+logging:
+  # debug, info, warn or error.
+  # PKGYARD_LOGGING_LEVEL
+  level: info
+  # json for a collector, text for a person.
+  # PKGYARD_LOGGING_FORMAT
+  format: json
+  # stdout, stderr or a file path.
+  # PKGYARD_LOGGING_OUTPUT
+  output: stdout
+  # Colour in text format. Empty is on for text, off for json. Empty by default.
+  # PKGYARD_LOGGING_COLOR
+  color: false
+
+# How long the tables that grow on their own keep their rows. Zero keeps everything.
+retention:
+  # Ended sessions.
+  # PKGYARD_RETENTION_SESSIONS
+  sessions: 168h
+  # The audit trail.
+  # PKGYARD_RETENTION_AUDIT
+  audit: 2160h
+  # Finished webhook deliveries, listed on the webhook's page. A pending one stays until it ends.
+  # PKGYARD_RETENTION_WEBHOOK_DELIVERIES
+  webhook_deliveries: 720h
+  # How often the stored files nothing names any more (a package, an index, a cached file, an image's
+  # layer) are deleted, at start and then this often. 10m at least. An admin also collects them at once
+  # from the System page.
+  # PKGYARD_RETENTION_BLOB_COLLECT
+  blob_collect: 1h
+  # How old such a file is before it goes, an upload stores its file before its row. 10m at least.
+  # PKGYARD_RETENTION_BLOB_GRACE
+  blob_grace: 1h
+
+# What one client may ask for in a minute.
+ratelimit:
+  # Sign-in attempts per address and per step.
+  # PKGYARD_RATELIMIT_LOGIN_PER_MINUTE
+  login_per_minute: 10
+  # Actions an account or a token starts: tokens made, rebuilds.
+  # PKGYARD_RATELIMIT_ACTIONS_PER_MINUTE
+  actions_per_minute: 60
+  # Refused credentials one address sends to the repositories, past which a private repository
+  # answers it 429 until the minute is over.
+  # PKGYARD_RATELIMIT_TOKEN_FAILURES_PER_MINUTE
+  token_failures_per_minute: 30
+
+# How large a request may be, in bytes.
+limits:
+  # A JSON body of the API.
+  # PKGYARD_LIMITS_JSON_BODY
+  json_body: 1048576
+  # One uploaded package.
+  # PKGYARD_LIMITS_UPLOAD
+  upload: 2147483648
+
+# The Prometheus endpoint.
+metrics:
+  # Serves /metrics to a scraper sending it as a bearer token. Empty serves nothing. Empty by
+  # default.
+  # PKGYARD_METRICS_TOKEN
+  token: ""
+
+# How the keys a project gets are made.
+signing:
+  # rsa4096, read by every package manager and needed by apk, or ed25519.
+  # PKGYARD_SIGNING_ALGORITHM
+  algorithm: rsa4096
+
+# How the publisher paces itself.
+publish:
+  # A dist's index is built once no package came or went for this long, so a CI job pushing twenty
+  # files builds it once. 0 to 1m.
+  # PKGYARD_PUBLISH_DEBOUNCE
+  debounce: 2s
+
+# How a repository's upstream is read and its cache kept, for a format served as a mirror (gem, npm, pypi, oci).
+mirror:
+  # How long reaching an upstream and its answer may take, and the whole of a file that changes, an index or a
+  # tag. 1s to 10m.
+  # PKGYARD_MIRROR_UPSTREAM_TIMEOUT
+  upstream_timeout: 30s
+  # How long the download of a file kept for good may take, a package or a layer of an image. 1m to 24h.
+  # PKGYARD_MIRROR_DOWNLOAD_TIMEOUT
+  download_timeout: 30m
+  # Bytes the caches of every repository may hold together, the least recently asked for dropped first.
+  # 0 for no cap.
+  # PKGYARD_MIRROR_MAX_CACHE_SIZE
+  max_cache_size: 0
+  # A cached file nobody asked for this long is dropped. 0 keeps it.
+  # PKGYARD_MIRROR_UNUSED_AFTER
+  unused_after: 2160h
+  # Let an upstream be a loopback, private or link-local address. Off, an upstream is reached at public
+  # addresses only, so a project member cannot aim one at the server's own network.
+  # PKGYARD_MIRROR_ALLOW_PRIVATE
+  allow_private: false
+
+# The proxies a repository's upstream or a webhook may be reached through, each as name=url:
+# http://, https://, socks5:// or socks5h:// (the proxy resolves the names), with user:password@ when
+# it asks for them. A repository or a webhook picks one by its name, or none (direct), the default. A
+# proxy may be on a private address, what it is asked for is checked as a direct request would be.
+#   proxies:
+#     - eu=socks5h://user:secret@exit-eu.corp:1080
+#     - cn=http://proxy-cn.corp:3128
+outbound:
+  # From the environment, the entries comma separated.
+  # PKGYARD_OUTBOUND_PROXIES
+  proxies: []
+
+# How a webhook delivery is made.
+webhooks:
+  # How long one try waits for the endpoint to answer. 1s to 1m.
+  # PKGYARD_WEBHOOKS_TIMEOUT
+  timeout: 10s
+  # Let an endpoint be a loopback, private or link-local address. Off, a webhook reaches only public
+  # addresses, so a project member cannot aim one at the server's own network.
+  # PKGYARD_WEBHOOKS_ALLOW_PRIVATE
+  allow_private: false

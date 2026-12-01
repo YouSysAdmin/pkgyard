@@ -1,0 +1,651 @@
+// Package mirror serves a repository format from an upstream: a path the repository has no file for is fetched,
+// kept in the blob store with the upstream's headers, and served from there. A file that never changes is kept for
+// good, one that changes is asked for again once it is older than the upstream's TTL, with its ETag, and served as it
+// is while the upstream does not answer. What the client gets is the upstream's bytes and headers, as a client that
+// checks them (Bundler appends to /versions with a Range and checks its digest) needs.
+package mirror
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+
+	"github.com/yousysadmin/pkgyard/internal/core/blob"
+	"github.com/yousysadmin/pkgyard/internal/core/env"
+	"github.com/yousysadmin/pkgyard/internal/core/metrics"
+	"github.com/yousysadmin/pkgyard/internal/core/response"
+	"github.com/yousysadmin/pkgyard/internal/core/safehttp"
+	mirrormodel "github.com/yousysadmin/pkgyard/internal/models/mirror"
+)
+
+// missingFor is how long an upstream's 404 is remembered, so a client asking again does not ask the upstream again.
+const missingFor = time.Minute
+
+// Requests counts what a mirror answered with: a fresh copy (hit), a fetch (miss), a copy the upstream confirmed
+// (revalidated), a copy served because the upstream did not answer (stale), or nothing (error).
+var Requests = metrics.NewCounter("pkgyard_mirror_requests_total", "Mirror requests, by how they were answered.",
+	"result")
+
+// Policy is what a format's mirror passes on: the paths a client may ask for, those that never change, the TTL of
+// the others when the upstream has none set, and the upstream headers a client is answered with. Request is what
+// a cached path is asked of the upstream as: its path there, escaped, and headers of its own.
+type Policy interface {
+	Allowed(path string) bool
+	Immutable(path string) bool
+	DefaultTTL() time.Duration
+	Headers() []string
+	Request(path string) (upstreamPath string, headers map[string]string)
+}
+
+// Verifier is a policy whose paths may name the digest of what they hold: an answer of another digest is refused
+// before anything is cached, never kept to be refused again on every request.
+type Verifier interface {
+	// Digest is the sha256 hex a path names, false for a path that names none.
+	Digest(path string) (string, bool)
+}
+
+// policies are the formats a repository may mirror.
+var policies = map[string]Policy{"gem": gemPolicy{}, "npm": npmPolicy{}, "pypi": pypiPolicy{}, "oci": &ociPolicy{},
+	"apt": osPolicy{"apt"}, "rpm": osPolicy{"rpm"}, "arch": osPolicy{"arch"}, "apk": osPolicy{"apk"}}
+
+// Formats are the formats that may have an upstream.
+func Formats() []string { return []string{"gem", "npm", "pypi", "oci", "apt", "rpm", "arch", "apk"} }
+
+// Fetcher is a policy that sends its requests itself: an upstream with a sign-in flow of its own, or redirects to
+// follow. password is the upstream's, opened.
+type Fetcher interface {
+	Fetch(ctx context.Context, client *http.Client, up *mirrormodel.Upstream, req *http.Request,
+		password string) (*http.Response, error)
+}
+
+// PolicyOf is a format's policy, false for a format that is not mirrored.
+func PolicyOf(format string) (Policy, bool) {
+	p, ok := policies[format]
+
+	return p, ok
+}
+
+// Mirror fetches and serves upstream files. One per server, shared by every request.
+type Mirror struct {
+	rt      *env.Runtime
+	clients *safehttp.Pool
+
+	mu      sync.Mutex
+	fetches map[string]*fetch
+}
+
+// fetch is one request to an upstream that every client asking for the same path waits for.
+type fetch struct {
+	done  chan struct{}
+	entry *mirrormodel.Entry
+	err   error
+}
+
+// New builds a mirror whose upstream requests refuse a private address unless mirror.allow_private, through the
+// proxy each upstream picked of outbound.proxies.
+func New(rt *env.Runtime) *Mirror {
+	proxies, _ := rt.Config.Outbound.NamedProxies()
+
+	return &Mirror{rt: rt, clients: safehttp.NewPool(safehttp.Options{
+		Timeout: rt.Config.Mirror.UpstreamTimeout, Total: rt.Config.Mirror.DownloadTimeout,
+		AllowPrivate: rt.Config.Mirror.AllowPrivate},
+		proxies), fetches: map[string]*fetch{}}
+}
+
+// Serve answers a GET or HEAD of path in a format mirrored from up, cache control as the repository's visibility
+// says (public lets shared caches keep it).
+func (m *Mirror) Serve(c fiber.Ctx, up *mirrormodel.Upstream, path string, public bool) error {
+	policy, ok := PolicyOf(up.Format)
+	if !ok || !policy.Allowed(path) {
+		return response.NotFound(c, "not found")
+	}
+
+	return m.ServeFrom(c, up, path, public, nil)
+}
+
+// Target is the URL a cached path is fetched from when the upstream's own index names it, a file on another host
+// for one, asked for only when the path is fetched. ErrNotListed when the index has no such file.
+type Target func(ctx context.Context) (string, error)
+
+// ErrNotListed is a file the upstream's index does not name, answered as a 404.
+var ErrNotListed = errors.New("the upstream does not list it")
+
+// ServeFrom answers path as Serve does, fetched from where target says when it is not cached. A nil target is the
+// policy's path under the upstream.
+func (m *Mirror) ServeFrom(c fiber.Ctx, up *mirrormodel.Upstream, path string, public bool, target Target) error {
+	e, err := m.GetFrom(c.Context(), up, path, target)
+	if errors.Is(err, ErrNotListed) {
+		return response.NotFound(c, "not found")
+	}
+
+	if errors.Is(err, ErrUpstream) {
+		return response.Coded(c, fiber.StatusBadGateway, err.Error())
+	}
+
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	return m.Answer(c, e, public)
+}
+
+// ErrUpstream is a path the upstream did not answer for and nothing is cached of.
+var ErrUpstream = errors.New("the upstream did not answer")
+
+// Get is what a path is: the cached entry while fresh, else the upstream's answer, else the stale entry while the
+// upstream fails. An upstream's 404 is an entry too, of that status. The path is the policy's, not checked here.
+func (m *Mirror) Get(ctx context.Context, up *mirrormodel.Upstream, path string) (*mirrormodel.Entry, error) {
+	return m.GetFrom(ctx, up, path, nil)
+}
+
+// GetFrom is Get of a path fetched from where target says, the policy's path under the upstream for a nil one.
+func (m *Mirror) GetFrom(ctx context.Context, up *mirrormodel.Upstream, path string,
+	target Target,
+) (*mirrormodel.Entry, error) {
+	policy, ok := PolicyOf(up.Format)
+	if !ok {
+		return nil, fmt.Errorf("%s is not mirrored", up.Format)
+	}
+
+	now := time.Now().UTC()
+	cached, err := m.rt.Store.Mirror.Entry(ctx, up.RepoID, up.Format, path)
+	if err != nil {
+		return nil, err
+	}
+
+	if cached != nil && cached.Fresh(now) {
+		Requests.Add("hit")
+		m.touch(cached, now)
+
+		return cached, nil
+	}
+
+	fresh, result, err := m.refresh(up, policy, path, cached, target)
+	if errors.Is(err, ErrNotListed) {
+		return nil, err
+	}
+
+	if err != nil {
+		if cached != nil && cached.Status == http.StatusOK {
+			Requests.Add("stale")
+			m.rt.Log.Warn("mirror upstream failed, served what was cached", "format", up.Format, "path", path,
+				"err", err)
+
+			return cached, nil
+		}
+
+		Requests.Add("error")
+
+		return nil, fmt.Errorf("%w: %w", ErrUpstream, err)
+	}
+
+	Requests.Add(result)
+
+	return fresh, nil
+}
+
+// Fetch asks the upstream for path now, whatever is cached and however fresh, conditionally when a copy is kept, and
+// answers what it stored. A failure is ErrUpstream, nothing served stale: the caller wanted the upstream's answer.
+func (m *Mirror) Fetch(ctx context.Context, up *mirrormodel.Upstream, path string) (*mirrormodel.Entry, error) {
+	policy, ok := PolicyOf(up.Format)
+	if !ok {
+		return nil, fmt.Errorf("%s is not mirrored", up.Format)
+	}
+
+	cached, err := m.rt.Store.Mirror.Entry(ctx, up.RepoID, up.Format, path)
+	if err != nil {
+		return nil, err
+	}
+
+	fresh, result, err := m.refresh(up, policy, path, cached, nil)
+	if err != nil {
+		Requests.Add("error")
+
+		return nil, fmt.Errorf("%w: %w", ErrUpstream, err)
+	}
+
+	Requests.Add(result)
+
+	return fresh, nil
+}
+
+// Forward sends a request the upstream answers afresh each time, search and audit, never cached, through the
+// upstream's proxy and its address guard. pathAndQuery is under the upstream's address. The caller closes the body.
+func (m *Mirror) Forward(ctx context.Context, up *mirrormodel.Upstream, method, pathAndQuery string, body io.Reader,
+	headers map[string]string,
+) (*http.Response, error) {
+	client, err := m.clients.Client(up.Proxy)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(up.URL, "/")+"/"+pathAndQuery, body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Set("User-Agent", "pkgyard-mirror")
+	for k, v := range headers {
+		if v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+
+	password, err := m.password(up)
+	if err != nil {
+		return nil, err
+	}
+
+	authorize(req, up, password)
+
+	return client.Do(req)
+}
+
+// Open streams a cached entry's body.
+func (m *Mirror) Open(ctx context.Context, e *mirrormodel.Entry) (io.ReadCloser, error) {
+	rc, _, err := m.rt.Blob.Open(ctx, e.BlobHash)
+
+	return rc, err
+}
+
+// refresh asks the upstream for path once, however many clients ask at the same time. It answers the entry stored
+// and whether it was fetched (miss) or confirmed (revalidated).
+func (m *Mirror) refresh(up *mirrormodel.Upstream, policy Policy, path string, cached *mirrormodel.Entry,
+	target Target,
+) (*mirrormodel.Entry, string, error) {
+	key := up.RepoID + "\x00" + up.Format + "\x00" + path
+	m.mu.Lock()
+	if f, ok := m.fetches[key]; ok {
+		m.mu.Unlock()
+		<-f.done
+
+		return f.entry, "hit", f.err
+	}
+
+	f := &fetch{done: make(chan struct{})}
+	m.fetches[key] = f
+	m.mu.Unlock()
+
+	// The request outlives the client that started it: the others wait for it.
+	// A file kept for good may be large, a layer of an image, and has the download's time, the rest the upstream's.
+	limit := m.rt.Config.Mirror.UpstreamTimeout
+	if d := m.rt.Config.Mirror.DownloadTimeout; d > 0 && policy.Immutable(path) {
+		limit = d
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+
+	var result string
+	f.entry, result, f.err = m.get(ctx, up, policy, path, cached, target)
+
+	m.mu.Lock()
+	delete(m.fetches, key)
+	m.mu.Unlock()
+	close(f.done)
+
+	return f.entry, result, f.err
+}
+
+// get asks the upstream for path, conditionally when a copy is cached, and stores what it answers.
+func (m *Mirror) get(ctx context.Context, up *mirrormodel.Upstream, policy Policy, path string,
+	cached *mirrormodel.Entry, from Target,
+) (*mirrormodel.Entry, string, error) {
+	upstreamPath, extra := policy.Request(path)
+	target := strings.TrimRight(up.URL, "/") + "/" + upstreamPath
+	if from != nil {
+		var err error
+		if target, err = from(ctx); err != nil {
+			return nil, "", err
+		}
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, "", err
+	}
+
+	for k, v := range extra {
+		req.Header.Set(k, v)
+	}
+
+	// The upstream's bytes as they are, so a digest it sends is of what is served.
+	req.Header.Set("Accept-Encoding", "identity")
+	req.Header.Set("User-Agent", "pkgyard-mirror")
+	if cached != nil && cached.Status == http.StatusOK {
+		if etag := cached.Headers["ETag"]; etag != "" {
+			req.Header.Set("If-None-Match", etag)
+		} else if lm := cached.Headers["Last-Modified"]; lm != "" {
+			req.Header.Set("If-Modified-Since", lm)
+		}
+	}
+
+	client, err := m.clients.Client(up.Proxy)
+	if err != nil {
+		return nil, "", err
+	}
+
+	password, err := m.password(up)
+	if err != nil {
+		return nil, "", err
+	}
+
+	if _, own := policy.(signsIn); !own {
+		authorize(req, up, password)
+	}
+
+	var resp *http.Response
+	if f, ok := policy.(Fetcher); ok {
+		resp, err = f.Fetch(ctx, client, up, req, password)
+	} else {
+		resp, err = client.Do(req)
+	}
+
+	if err != nil {
+		return nil, "", err
+	}
+
+	defer func() { _ = resp.Body.Close() }()
+
+	now := time.Now().UTC()
+	ttl := up.MetadataTTL
+	if ttl <= 0 {
+		ttl = policy.DefaultTTL()
+	}
+
+	switch {
+	case resp.StatusCode == http.StatusNotModified && cached != nil:
+		cached.FetchedAt, cached.ExpiresAt, cached.LastAccessAt = now, now.Add(ttl), now
+
+		return cached, "revalidated", m.rt.Store.Mirror.PutEntry(ctx, cached)
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+		e := &mirrormodel.Entry{RepoID: up.RepoID, Format: up.Format, Path: path, Status: http.StatusNotFound,
+			FetchedAt: now, ExpiresAt: now.Add(missingFor), LastAccessAt: now}
+
+		return e, "miss", m.rt.Store.Mirror.PutEntry(ctx, e)
+	case resp.StatusCode != http.StatusOK:
+		return nil, "", fmt.Errorf("%s answered %d", target, resp.StatusCode)
+	}
+
+	limit := m.rt.Config.Limits.UploadBytes()
+	hash, size, err := m.rt.Blob.Put(ctx, io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, "", err
+	}
+
+	if size > limit {
+		return nil, "", fmt.Errorf("%s is larger than limits.upload", target)
+	}
+
+	if v, ok := policy.(Verifier); ok {
+		if want, named := v.Digest(path); named && hash != want {
+			return nil, "", fmt.Errorf("%s sent something else than sha256:%s", target, want)
+		}
+	}
+
+	headers := map[string]string{}
+	for _, h := range policy.Headers() {
+		if v := resp.Header.Get(h); v != "" {
+			headers[h] = v
+		}
+	}
+
+	e := &mirrormodel.Entry{RepoID: up.RepoID, Format: up.Format, Path: path, Status: http.StatusOK, BlobHash: hash,
+		Size: size, Headers: headers, Immutable: policy.Immutable(path), FetchedAt: now, ExpiresAt: now.Add(ttl),
+		LastAccessAt: now}
+
+	return e, "miss", m.rt.Store.Mirror.PutEntry(ctx, e)
+}
+
+// SameOrigin reports the same scheme, host and port, the default port named or not.
+func SameOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+
+		return "80"
+	}
+
+	return strings.EqualFold(a.Scheme, b.Scheme) && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b)
+}
+
+// signsIn is a policy that signs in to its upstream itself, by the registry's own flow.
+type signsIn interface{ signsIn() }
+
+// authorize puts the upstream's credential on a request to the upstream's own origin: basic with a user, a bearer
+// token with a password alone, as npm's _authToken is sent. A file listed on another host never gets it.
+func authorize(req *http.Request, up *mirrormodel.Upstream, password string) {
+	if up.Username == "" && password == "" {
+		return
+	}
+
+	base, err := url.Parse(up.URL)
+	if err != nil || !SameOrigin(base, req.URL) {
+		return
+	}
+
+	if up.Username != "" {
+		req.SetBasicAuth(up.Username, password)
+
+		return
+	}
+
+	req.Header.Set("Authorization", "Bearer "+password)
+}
+
+// password is the upstream's password opened, empty for none.
+func (m *Mirror) password(up *mirrormodel.Upstream) (string, error) {
+	if up.Password == "" {
+		return "", nil
+	}
+
+	p, err := m.rt.Crypto.Decrypt(up.Password)
+	if err != nil {
+		return "", fmt.Errorf("the upstream's password: %w", err)
+	}
+
+	return p, nil
+}
+
+// Answer writes a cached entry: its headers, a 304 to a client holding it, a 206 to a range, a redirect to the
+// bucket for a file that never changes, or the whole body.
+func (m *Mirror) Answer(c fiber.Ctx, e *mirrormodel.Entry, public bool) error {
+	if e.Status != http.StatusOK {
+		return response.NotFound(c, "not found")
+	}
+
+	for k, v := range e.Headers {
+		c.Set(k, v)
+	}
+
+	// The upstream's type is passed on when it is data a client reads, never one a browser would run on this
+	// origin: an upstream may be anybody's.
+	if !inertType(e.Headers["Content-Type"]) {
+		c.Set(fiber.HeaderContentType, fiber.MIMEOctetStream)
+	}
+
+	c.Set(fiber.HeaderAcceptRanges, "bytes")
+	c.Set(fiber.HeaderCacheControl, cacheControl(public, e.Immutable))
+
+	if etag := e.Headers["ETag"]; etag != "" && strings.Contains(c.Get(fiber.HeaderIfNoneMatch), etag) {
+		return c.SendStatus(fiber.StatusNotModified)
+	}
+
+	offset, length, ranged, ok := ParseRange(c.Get(fiber.HeaderRange), e.Size)
+	if !ok {
+		c.Set(fiber.HeaderContentRange, fmt.Sprintf("bytes */%d", e.Size))
+
+		return c.SendStatus(fiber.StatusRequestedRangeNotSatisfiable)
+	}
+
+	if c.Method() == fiber.MethodHead {
+		c.Status(fiber.StatusOK)
+		c.Response().SkipBody = true
+		c.Response().Header.SetContentLength(int(e.Size))
+
+		return nil
+	}
+
+	if !ranged {
+		if target := m.presigned(c, e); target != "" {
+			return c.Redirect().Status(fiber.StatusFound).To(target)
+		}
+
+		body, n, err := m.rt.Blob.Open(c.Context(), e.BlobHash)
+		if err != nil {
+			return m.lost(c, e, err)
+		}
+
+		return c.SendStream(body, int(n))
+	}
+
+	body, err := blob.OpenRange(c.Context(), m.rt.Blob, e.BlobHash, offset, length)
+	if err != nil {
+		return m.lost(c, e, err)
+	}
+
+	c.Status(fiber.StatusPartialContent)
+	c.Set(fiber.HeaderContentRange, fmt.Sprintf("bytes %d-%d/%d", offset, offset+length-1, e.Size))
+
+	return c.SendStream(body, int(length))
+}
+
+// inertTypes are the media types a mirror passes on as the upstream gave them, data no browser runs.
+var inertTypes = []string{"application/octet-stream", "application/json", "text/plain", "application/gzip",
+	"application/x-gzip", "application/x-xz", "application/x-bzip2", "application/zstd", "application/x-tar",
+	"application/x-debian-package", "application/x-rpm", "application/vnd.npm.install-v1+json",
+	"application/vnd.pypi.simple.v1+json", "application/vnd.oci.", "application/vnd.docker."}
+
+// inertType reports whether a media type is one a mirror passes on, its parameters aside.
+func inertType(ctype string) bool {
+	base, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(ctype)), ";")
+	base = strings.TrimSpace(base)
+	if base == "" || strings.Contains(base, "html") || strings.Contains(base, "xml") ||
+		strings.Contains(base, "script") {
+		return false
+	}
+
+	for _, t := range inertTypes {
+		if base == t || (strings.HasSuffix(t, ".") && strings.HasPrefix(base, t)) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// lost answers an entry whose blob is gone: it is dropped, so the next request fetches it again.
+func (m *Mirror) lost(c fiber.Ctx, e *mirrormodel.Entry, err error) error {
+	if errors.Is(err, blob.ErrNotFound) {
+		e.ExpiresAt, e.Immutable = time.Time{}, false
+		_ = m.rt.Store.Mirror.PutEntry(c.Context(), e)
+
+		return response.Coded(c, fiber.StatusServiceUnavailable, "the cached file is gone, ask again")
+	}
+
+	return response.Internal(c, err)
+}
+
+// presigned is the bucket URL a file that never changes is read from, empty to stream it.
+func (m *Mirror) presigned(c fiber.Ctx, e *mirrormodel.Entry) string {
+	s3 := m.rt.Config.Storage.S3
+	signer, ok := m.rt.Blob.(blob.Presigner)
+	if !e.Immutable || !ok || !s3.Redirect {
+		return ""
+	}
+
+	target, err := signer.PresignGet(c.Context(), e.BlobHash, s3.RedirectTTL)
+	if err != nil {
+		return ""
+	}
+
+	return target
+}
+
+// touch records the read, outside the request: a slow write never holds a client.
+func (m *Mirror) touch(e *mirrormodel.Entry, now time.Time) {
+	if now.Sub(e.LastAccessAt) < time.Hour {
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		_ = m.rt.Store.Mirror.Touch(ctx, e.RepoID, e.Format, e.Path, now)
+	}()
+}
+
+// ParseRange reads one "bytes=" range of a body of size. ranged is false for no range, or a form it does not serve,
+// which is answered whole. ok is false for a range past the end.
+func ParseRange(header string, size int64) (offset, length int64, ranged, ok bool) {
+	spec, found := strings.CutPrefix(header, "bytes=")
+	if !found || strings.Contains(spec, ",") {
+		return 0, size, false, true
+	}
+
+	first, last, _ := strings.Cut(spec, "-")
+	switch {
+	case first == "" && last != "":
+		n, err := strconv.ParseInt(last, 10, 64)
+		if err != nil || n <= 0 {
+			return 0, size, false, true
+		}
+
+		n = min(n, size)
+
+		return size - n, n, true, size > 0
+	case first != "":
+		start, err := strconv.ParseInt(first, 10, 64)
+		if err != nil || start < 0 {
+			return 0, size, false, true
+		}
+
+		if start >= size {
+			return 0, 0, true, false
+		}
+
+		end := size - 1
+		if last != "" {
+			e, err := strconv.ParseInt(last, 10, 64)
+			if err != nil || e < start {
+				return 0, size, false, true
+			}
+
+			end = min(e, size-1)
+		}
+
+		return start, end - start + 1, true, true
+	}
+
+	return 0, size, false, true
+}
+
+// cacheControl lets shared caches keep a public repository's files. One that never changes is kept a day, one that
+// changes is asked for again every time, the mirror answering 304 when it has not.
+func cacheControl(public, immutable bool) string {
+	scope := "private"
+	if public {
+		scope = "public"
+	}
+
+	if immutable {
+		return scope + ", max-age=86400"
+	}
+
+	return scope + ", no-cache"
+}

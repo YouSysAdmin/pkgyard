@@ -1,0 +1,8 @@
+# The RELEASE image of the operator CLI, for pipelines that publish packages. It copies the binary goreleaser already
+# built, laid out per platform in the build context. No entrypoint and root, so it works as a GitHub Actions job
+# container or a GitLab CI image as it is.
+FROM alpine:3.24
+RUN apk add --no-cache ca-certificates
+ARG TARGETPLATFORM
+COPY $TARGETPLATFORM/pkgyard /usr/local/bin/pkgyard
+CMD ["pkgyard", "--help"]
