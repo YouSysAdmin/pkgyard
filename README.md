@@ -56,12 +56,16 @@ publish:
     steps:
         - uses: actions/download-artifact@v4
           with: { name: packages, path: dist }
-        - run: pkgyard push stable --dist bookworm --skip-existing --wait dist/*.deb
+        # The first argument is the repository. A token of the project, not limited to one repository, pushes
+        # to any of them.
+        - run: |
+              pkgyard push app --dist bookworm --skip-existing --wait dist/*.deb
+              pkgyard push app-rpm --dist el9 --skip-existing --wait dist/*.rpm
 ```
 
 ```sh
 docker run --rm -e PKGYARD_SERVER -e PKGYARD_TOKEN -v "$PWD/dist:/dist" ghcr.io/yousysadmin/pkgyard \
-  sh -c 'pkgyard push stable --dist bookworm --skip-existing --wait /dist/*.deb'
+  sh -c 'pkgyard push app --dist bookworm --skip-existing --wait /dist/*.deb'
 ```
 
 | Exit status | Meaning                                                     |
