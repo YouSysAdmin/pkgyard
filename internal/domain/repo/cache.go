@@ -1,7 +1,10 @@
 package repo
 
 import (
+	"cmp"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -9,6 +12,7 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	"github.com/yousysadmin/pkgyard/internal/domain/mirror"
 	repomodel "github.com/yousysadmin/pkgyard/internal/models/repo"
+	"github.com/yousysadmin/pkgyard/internal/pkgformat/formats"
 )
 
 // CachedFile is a file a mirror keeps: its path at the upstream, the name and version of a package read from its file
@@ -118,4 +122,101 @@ func (h *Handler) mirrorFormat(c fiber.Ctx) (*repomodel.Repo, string, error) {
 	}
 
 	return r, up.Format, nil
+}
+
+// UpstreamPackage is a package an OS mirror's upstream offers, read out of the indexes the mirror keeps, and
+// whether the mirror keeps the package itself.
+type UpstreamPackage struct {
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Arch    string `json:"arch"`
+	Target  string `json:"target"`
+	Path    string `json:"path"`
+	Size    int64  `json:"size"`
+	Cached  bool   `json:"cached"`
+}
+
+// UpstreamResponse is a page of what an OS mirror's upstream offers and how many there are.
+type UpstreamResponse struct {
+	Packages []UpstreamPackage `json:"packages"`
+	Total    int               `json:"total"`
+}
+
+// UpstreamPackages pages what an OS mirror's upstream offers by the indexes the mirror keeps, by name and the newest
+// version first, ?q= in the name, ?cached=true or false, ?limit= and ?offset=.
+func (h *Handler) UpstreamPackages(c fiber.Ctx) error {
+	r, format, err := h.mirrorFormat(c)
+	if err != nil {
+		return err
+	}
+
+	if r.Type != repomodel.System {
+		return response.BadRequest(c, "the upstream's packages are listed for an OS mirror")
+	}
+
+	cached := c.Query("cached")
+	if cached != "" && cached != "true" && cached != "false" {
+		return response.BadRequest(c, "cached must be true or false")
+	}
+
+	all, err := mirror.Listing(c.Context(), h.Runtime, r.ID, format)
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	q := strings.ToLower(strings.TrimSpace(c.Query("q")))
+	list := make([]mirror.Listed, 0, len(all))
+	for _, l := range all {
+		if q == "" || strings.Contains(strings.ToLower(l.Name), q) {
+			list = append(list, l)
+		}
+	}
+
+	var kept map[string]bool
+	if cached != "" {
+		if kept, err = h.cachedOf(c, r.ID, format, list); err != nil {
+			return response.Internal(c, err)
+		}
+
+		want := cached == "true"
+		list = slices.DeleteFunc(list, func(l mirror.Listed) bool { return kept[l.Path] != want })
+	}
+
+	compare := func(a, b string) int { return strings.Compare(a, b) }
+	if f, ok := formats.Get(format); ok {
+		compare = f.CompareVersions
+	}
+
+	slices.SortFunc(list, func(a, b mirror.Listed) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), compare(b.Version, a.Version), strings.Compare(a.Target,
+			b.Target), strings.Compare(a.Arch, b.Arch))
+	})
+
+	limit, _ := strconv.Atoi(c.Query("limit", "50"))
+	offset, _ := strconv.Atoi(c.Query("offset", "0"))
+	limit, offset = min(max(limit, 1), 500), max(offset, 0)
+	page := list[min(offset, len(list)):min(offset+limit, len(list))]
+	if kept == nil {
+		if kept, err = h.cachedOf(c, r.ID, format, page); err != nil {
+			return response.Internal(c, err)
+		}
+	}
+
+	out := UpstreamResponse{Packages: make([]UpstreamPackage, 0, len(page)), Total: len(list)}
+	for _, l := range page {
+		out.Packages = append(out.Packages, UpstreamPackage{Name: l.Name, Version: l.Version, Arch: l.Arch,
+			Target: l.Target, Path: l.Path, Size: l.Size, Cached: kept[l.Path]})
+	}
+
+	return response.Success(c, out)
+}
+
+// cachedOf answers which of the packages listed the mirror keeps.
+func (h *Handler) cachedOf(c fiber.Ctx, repoID, format string, list []mirror.Listed) (map[string]bool, error) {
+	paths := make([]string, len(list))
+	for i, l := range list {
+		paths[i] = l.Path
+	}
+
+	return h.Runtime.Store.Mirror.CachedPaths(c.Context(), repoID, format, paths)
 }

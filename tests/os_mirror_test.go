@@ -46,13 +46,15 @@ func TestOSMirror(t *testing.T) {
 	cdnSrv := httptest.NewServer(cdn)
 	defer cdnSrv.Close()
 
+	byHash := "Package: hello\nVersion: 1.0\nArchitecture: amd64\nFilename: pool/main/h/hello/hello_1.0_amd64.deb\n" +
+		"Size: 100\n\nPackage: other\nVersion: 2.0\nArchitecture: all\nFilename: pool/main/o/other/other_2.0_all.deb\n"
 	upstream := &counted{asked: map[string]int{}, serve: func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/debian/dists/bookworm/InRelease":
 			_, _ = w.Write([]byte("-----BEGIN PGP SIGNED MESSAGE-----\nOrigin: Debian\nSHA256:\n" +
 				" ab12 15 main/binary-amd64/Packages.xz\n"))
 		case strings.HasPrefix(r.URL.Path, "/debian/dists/bookworm/main/binary-amd64/by-hash/SHA256/"):
-			_, _ = w.Write([]byte("Package: hello\n"))
+			_, _ = w.Write([]byte(byHash))
 		case r.URL.Path == "/debian/dists/bookworm/evil.html":
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = w.Write([]byte("<script>alert(1)</script>"))
@@ -98,7 +100,7 @@ func TestOSMirror(t *testing.T) {
 			t.Fatalf("InRelease: %d %s", code, b)
 		}
 
-		if code, b := get("apt/dists/bookworm/main/binary-amd64/by-hash/SHA256/ab12"); code != http.StatusOK || string(b) != "Package: hello\n" {
+		if code, b := get("apt/dists/bookworm/main/binary-amd64/by-hash/SHA256/ab12"); code != http.StatusOK || string(b) != byHash {
 			t.Fatalf("an index by its hash: %d %s", code, b)
 		}
 
@@ -143,6 +145,22 @@ func TestOSMirror(t *testing.T) {
 
 	if total, _ := files(""); total != 3 {
 		t.Errorf("every cached file: %d", total)
+	}
+
+	// What the upstream offers, read out of the Packages kept, the package fetched marked cached.
+	_, offered := a.call("GET", "/api/v1/repos/debian/upstream-packages", tok, p.ID, nil)
+	got := []string{}
+	for _, l := range offered["packages"].([]any) {
+		m := l.(map[string]any)
+		got = append(got, fmt.Sprint(m["name"], " ", m["version"], " ", m["target"], " ", m["cached"]))
+	}
+
+	if want := "hello 1.0 bookworm/main/amd64 true,other 2.0 bookworm/main/amd64 false"; strings.Join(got, ",") != want {
+		t.Errorf("the upstream's packages: %v, want %s", got, want)
+	}
+
+	if _, out := a.call("GET", "/api/v1/repos/debian/upstream-packages?cached=false&q=oth", tok, p.ID, nil); out["total"] != float64(1) {
+		t.Errorf("the upstream's packages not cached: %v", out)
 	}
 
 	if code, _ := a.call("DELETE", "/api/v1/repos/debian/cache/file?path=dists/bookworm/InRelease", tok, p.ID, nil); code != http.StatusNoContent {

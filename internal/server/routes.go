@@ -136,6 +136,7 @@ func registerRoutes(app *fiber.App, rt *env.Runtime) {
 	api.perm(patch, "/repos/:repo", repos, write, rh.Update)
 	api.perm(del, "/repos/:repo", repos, remove, rh.Delete)
 	api.perm(get, "/repos/:repo/cache", repos, read, rh.Cache)
+	api.perm(get, "/repos/:repo/upstream-packages", repos, read, rh.UpstreamPackages)
 	api.perm(del, "/repos/:repo/cache", repos, write, rh.ClearCache)
 	api.perm(del, "/repos/:repo/cache/file", repos, write, rh.DropCachedFile)
 	api.perm(get, "/repos/:repo/refresh", repos, read, rh.GetRefresh)

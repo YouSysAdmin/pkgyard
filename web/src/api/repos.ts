@@ -106,6 +106,19 @@ export interface CachedFile {
   last_used_at: string
 }
 
+/** A package an OS mirror's upstream offers, read out of the indexes the mirror keeps. */
+export interface UpstreamPackage {
+  name: string
+  version: string
+  arch: string
+  /** The index it is listed in, as a refresh target names it. */
+  target: string
+  path: string
+  size: number
+  /** The mirror keeps the package itself. */
+  cached: boolean
+}
+
 /** What a mirror of an OS repository keeps fresh, and how its last run went. */
 export interface MirrorRefresh {
   targets: string[]
@@ -199,6 +212,13 @@ export const reposApi = {
     api.delete(`${repoPath(repo)}/images/tag`, { params: { image, tag } }),
   cache: (repo: string, params: { limit: number; offset: number; q?: string; kind?: string }) =>
     api.get<{ files: CachedFile[]; total: number }>(`${repoPath(repo)}/cache`, { params }),
+  upstreamPackages: (
+    repo: string,
+    params: { limit: number; offset: number; q?: string; cached?: string },
+  ) =>
+    api.get<{ packages: UpstreamPackage[]; total: number }>(`${repoPath(repo)}/upstream-packages`, {
+      params,
+    }),
   dropCachedFile: (repo: string, path: string) =>
     api.delete(`${repoPath(repo)}/cache/file`, { params: { path } }),
   refresh: (repo: string) =>

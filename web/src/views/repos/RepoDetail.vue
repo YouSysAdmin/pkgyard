@@ -24,6 +24,7 @@ import RepoImages from './RepoImages.vue'
 import RepoSync from './RepoSync.vue'
 import RepoRefresh from './RepoRefresh.vue'
 import RepoCache from './RepoCache.vue'
+import RepoUpstream from './RepoUpstream.vue'
 import RepoSettings from './RepoSettings.vue'
 
 const route = useRoute()
@@ -44,6 +45,7 @@ const TABS = computed(() =>
   [
     { id: 'packages', label: 'Packages' },
     { id: 'images', label: 'Images' },
+    { id: 'upstream', label: 'Upstream' },
     { id: 'cache', label: 'Cache' },
     { id: 'sync', label: 'Sync' },
     { id: 'refresh', label: 'Refresh' },
@@ -56,6 +58,9 @@ const TABS = computed(() =>
     .filter((t) => t.id !== 'sync' || (info.value?.repo.type === 'oci' && !!info.value.upstream))
     .filter(
       (t) => t.id !== 'refresh' || (info.value?.repo.type === 'system' && !!info.value.upstream),
+    )
+    .filter(
+      (t) => t.id !== 'upstream' || (info.value?.repo.type === 'system' && !!info.value.upstream),
     )
     .filter((t) => t.id !== 'cache' || (!!info.value?.upstream && info.value.repo.type !== 'oci'))
     .filter((t) => t.id !== 'dists' || (info.value?.repo.type === 'system' && !mirrorOnly.value)),
@@ -189,6 +194,7 @@ function publish() {
       <RepoImages v-else-if="tab === 'images'" :info="info" @changed="load(true)" />
       <RepoSync v-else-if="tab === 'sync'" :info="info" @changed="load(true)" />
       <RepoRefresh v-else-if="tab === 'refresh'" :info="info" @changed="load(true)" />
+      <RepoUpstream v-else-if="tab === 'upstream'" :info="info" />
       <RepoCache v-else-if="tab === 'cache'" :info="info" @changed="load(true)" />
       <RepoDists v-else-if="tab === 'dists'" :info="info" @changed="load(true)" />
       <RepoSetup v-else-if="tab === 'setup'" :info="info" />

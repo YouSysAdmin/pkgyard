@@ -51,6 +51,14 @@ kept for good, fetched once however many machines ask, read from the bucket by a
 update upstream between two requests never mixes indexes of two versions. While the upstream does not answer, what
 is kept is served. A redirect of the upstream, to https or to a CDN, is followed.
 
+## What the upstream offers
+
+The Upstream tab lists what the upstream offers, read out of the indexes the mirror keeps (apt's Packages of each
+dist, rpm's primary, pacman's databases, `APKINDEX`): each package's name, version and architecture, and whether the
+mirror keeps it already. Nothing is fetched for it, a package is cached when a machine installs it through the
+mirror. An index lands with the first update of a machine, or ahead of one by a refresh. The Cache tab lists the
+files kept.
+
 ## Keeping the indexes fresh
 
 An index is fetched when a machine asks for it. A machine that asks while the upstream does not answer gets the

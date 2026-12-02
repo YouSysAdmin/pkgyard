@@ -152,6 +152,37 @@ func (s *Store) Unpin(ctx context.Context, repoID, format string, prefixes []str
 	return err
 }
 
+// IndexEntries reads the files fetched whose path ends in one of suffixes.
+func (s *Store) IndexEntries(ctx context.Context, repoID, format string, suffixes []string) ([]*mirrormodel.Entry,
+	error,
+) {
+	return database.List(ctx, s.Reader(true), scanEntry, entrySelect+`
+		WHERE repo_id = ? AND format = ? AND status = 200
+			AND EXISTS (SELECT 1 FROM unnest(?::text[]) x WHERE right(path, length(x)) = x)
+		ORDER BY path`, repoID, format, nonNil(suffixes))
+}
+
+// CachedPaths answers which of paths are kept.
+func (s *Store) CachedPaths(ctx context.Context, repoID, format string, paths []string) (map[string]bool, error) {
+	kept, err := database.List(ctx, s.Reader(true), func(row database.Scanner) (string, error) {
+		var p string
+		err := row.Scan(&p)
+
+		return p, err
+	}, `SELECT path FROM upstream_cache WHERE repo_id = ? AND format = ? AND status = 200 AND path = ANY(?)`,
+		repoID, format, nonNil(paths))
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(map[string]bool, len(kept))
+	for _, p := range kept {
+		out[p] = true
+	}
+
+	return out, nil
+}
+
 // CachePage pages the cached files of a format, of a kind when not empty: packages, or indexes, those named by their
 // digest among them.
 func (s *Store) CachePage(ctx context.Context, repoID, format, q, kind string, limit,

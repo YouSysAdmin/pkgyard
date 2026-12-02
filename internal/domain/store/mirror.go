@@ -27,6 +27,12 @@ type MirrorStore interface {
 	// Entries reads what was fetched under a path prefix, the files the upstream had, every one for "".
 	Entries(ctx context.Context, repoID, format, prefix string) ([]*mirrormodel.Entry, error)
 
+	// IndexEntries reads the files fetched whose path ends in one of suffixes, the indexes a listing is read from.
+	IndexEntries(ctx context.Context, repoID, format string, suffixes []string) ([]*mirrormodel.Entry, error)
+
+	// CachedPaths answers which of paths the mirror keeps.
+	CachedPaths(ctx context.Context, repoID, format string, paths []string) (map[string]bool, error)
+
 	// CachePage pages the files of a format cached, their path holding q when it is not empty, of kind packages or
 	// indexes when it is not empty, most recently used first.
 	CachePage(ctx context.Context, repoID, format, q, kind string, limit, offset int) ([]*mirrormodel.Entry,
