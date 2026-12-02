@@ -8,11 +8,11 @@ export interface FormatInfo {
   /** The systems that read it, how a person picks a machine to set up. */
   systems: string
   hint: string
-  /** What a dist is called, empty for a format without one. */
-  dist: string
+  /** Has dists, the dist column, --dist in the CLI. */
+  dist: boolean
   distExample: string
-  /** What a component is called, empty for a format without one, and its default. */
-  component: string
+  /** Has components, the component column, --component in the CLI, and its default. */
+  component: boolean
   componentDefault: string
   /** The file names an upload of this format takes. */
   accept: string
@@ -28,9 +28,9 @@ export const FORMATS: FormatInfo[] = [
     systems: 'Debian, Ubuntu',
     label: 'apt (Debian, Ubuntu)',
     hint: '.deb packages by suite and component, read by apt.',
-    dist: 'Suite',
+    dist: true,
     distExample: 'bookworm',
-    component: 'Component',
+    component: true,
     componentDefault: 'main',
     accept: '.deb',
   },
@@ -39,9 +39,9 @@ export const FORMATS: FormatInfo[] = [
     systems: 'Fedora, RHEL, Rocky',
     label: 'rpm (Fedora, RHEL, Rocky, SUSE)',
     hint: '.rpm packages by release, read by dnf, yum and zypper. Uploads are signed with the repository key.',
-    dist: 'Release',
+    dist: true,
     distExample: 'el9',
-    component: '',
+    component: false,
     componentDefault: '',
     accept: '.rpm',
   },
@@ -50,9 +50,9 @@ export const FORMATS: FormatInfo[] = [
     systems: 'Arch Linux',
     label: 'pacman (Arch Linux)',
     hint: '.pkg.tar.zst packages, read by pacman. Uploads are signed beside their file with the repository key.',
-    dist: '',
+    dist: false,
     distExample: '',
-    component: '',
+    component: false,
     componentDefault: '',
     accept: '.zst,.xz,.gz',
   },
@@ -61,9 +61,9 @@ export const FORMATS: FormatInfo[] = [
     systems: 'Alpine',
     label: 'apk (Alpine)',
     hint: '.apk packages by branch and repository, read by apk. Needs an RSA signing key.',
-    dist: 'Branch',
+    dist: true,
     distExample: 'v3.20',
-    component: 'Repository',
+    component: true,
     componentDefault: 'main',
     accept: '.apk',
   },
@@ -76,9 +76,9 @@ export const MIRRORS: FormatInfo[] = [
     systems: 'Ruby (Bundler)',
     label: 'gem (Ruby)',
     hint: 'A mirror of a RubyGems source, Bundler pointed at it in place of rubygems.org.',
-    dist: '',
+    dist: false,
     distExample: '',
-    component: '',
+    component: false,
     componentDefault: '',
     accept: '.gem',
     mirrorOnly: true,
@@ -89,9 +89,9 @@ export const MIRRORS: FormatInfo[] = [
     systems: 'Node (npm, yarn, pnpm)',
     label: 'npm (Node.js)',
     hint: 'An npm registry: packages published with npm publish, and with an upstream every other package from it.',
-    dist: '',
+    dist: false,
     distExample: '',
-    component: '',
+    component: false,
     componentDefault: '',
     accept: '.tgz',
     upstreamExample: 'https://registry.npmjs.org',
@@ -101,9 +101,9 @@ export const MIRRORS: FormatInfo[] = [
     systems: 'Python (pip, uv)',
     label: 'pypi (Python)',
     hint: 'A Python package index: files uploaded with twine, and with an upstream every other project from it.',
-    dist: '',
+    dist: false,
     distExample: '',
-    component: '',
+    component: false,
     componentDefault: '',
     accept: '.whl,.tar.gz',
     upstreamExample: 'https://pypi.org/simple',
@@ -113,9 +113,9 @@ export const MIRRORS: FormatInfo[] = [
     systems: 'Containers (docker, podman, containerd)',
     label: 'oci (containers)',
     hint: 'An OCI registry: images and artifacts pushed with docker, podman, crane, oras or helm.',
-    dist: '',
+    dist: false,
     distExample: '',
-    component: '',
+    component: false,
     componentDefault: '',
     accept: '',
     upstreamExample: '',

@@ -100,7 +100,7 @@ const steps = computed(() => {
       <div class="card-body">
         <div class="form-row">
           <div v-if="format.dist && !osMirror" class="form-group">
-            <label class="form-label" for="s-dist">{{ format.dist }}</label>
+            <label class="form-label" for="s-dist">Dist</label>
             <select v-if="dists.length" id="s-dist" v-model="dist" class="form-select">
               <option v-for="d in dists" :key="d" :value="d">{{ d }}</option>
             </select>
@@ -114,7 +114,7 @@ const steps = computed(() => {
             />
           </div>
           <div v-if="chosen === 'apk' && !osMirror" class="form-group">
-            <label class="form-label" for="s-component">{{ format.component }}</label>
+            <label class="form-label" for="s-component">Component</label>
             <select id="s-component" v-model="component" class="form-select">
               <option value="">{{ components[0] || format.componentDefault }}</option>
               <option v-for="c in components.slice(1)" :key="c" :value="c">{{ c }}</option>

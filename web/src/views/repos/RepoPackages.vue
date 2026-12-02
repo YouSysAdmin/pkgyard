@@ -188,7 +188,7 @@ const uploadReady = computed(() => !format.value.dist || target.dist.trim() !== 
             </select>
           </div>
           <div v-if="format.dist" class="form-group">
-            <label class="form-label" for="up-dist">{{ format.dist }}</label>
+            <label class="form-label" for="up-dist">Dist</label>
             <input
               id="up-dist"
               v-model.trim="target.dist"
@@ -201,7 +201,7 @@ const uploadReady = computed(() => !format.value.dist || target.dist.trim() !== 
             </datalist>
           </div>
           <div v-if="format.component" class="form-group">
-            <label class="form-label" for="up-component">{{ format.component }}</label>
+            <label class="form-label" for="up-component">Component</label>
             <input
               id="up-component"
               v-model.trim="target.component"
@@ -220,9 +220,7 @@ const uploadReady = computed(() => !format.value.dist || target.dist.trim() !== 
         >
           <p class="m-0 text-sm text-muted">
             <template v-if="uploadReady"> Drop {{ format.accept }} files here, or </template>
-            <template v-else
-              >Name the {{ format.dist.toLowerCase() }} first, then drop files or</template
-            >
+            <template v-else>Name the dist first, then drop files or</template>
           </p>
           <FilePick
             id="up-files"
