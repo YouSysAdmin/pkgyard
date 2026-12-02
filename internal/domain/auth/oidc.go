@@ -9,6 +9,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/yousysadmin/pkgyard/internal/core/crypto"
+	"github.com/yousysadmin/pkgyard/internal/core/env"
 	"github.com/yousysadmin/pkgyard/internal/core/ids"
 	coreoidc "github.com/yousysadmin/pkgyard/internal/core/oidc"
 	"github.com/yousysadmin/pkgyard/internal/core/response"
@@ -35,14 +36,16 @@ func (h *Handler) stateSecret() []byte {
 
 func (h *Handler) stateCookie(value string, ttl time.Duration) *fiber.Cookie {
 	// Lax, the provider's redirect back is a top level navigation from another site and must carry it.
-	return h.cookie(cookieName(h.Runtime.Config, coreoidc.StateCookie), value, cookiePath(h.Runtime.Config, "/app/api/auth/oidc"),
-		fiber.CookieSameSiteLaxMode, time.Now().Add(ttl))
+	path := cookiePath(h.Runtime.Config, env.ConsolePath+"/api/auth/oidc")
+
+	return h.cookie(cookieName(h.Runtime.Config, coreoidc.StateCookie), value, path, fiber.CookieSameSiteLaxMode,
+		time.Now().Add(ttl))
 }
 
 // toLogin sends the browser back to the sign-in page with a message.
 // The reason in the trail and the log is never in the URL.
 func toLogin(c fiber.Ctx, msg string) error {
-	return c.Redirect().Status(fiber.StatusFound).To("/app/login?error=" + url.QueryEscape(msg))
+	return c.Redirect().Status(fiber.StatusFound).To(env.ConsolePath + "/login?error=" + url.QueryEscape(msg))
 }
 
 // OIDCStart serves GET /auth/oidc/start: off to the provider.
@@ -128,7 +131,7 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 
 		h.auditOIDC(c, u, u.Email, "signed in with single sign-on, a second factor was asked", "")
 
-		return c.Redirect().Status(fiber.StatusFound).To("/app/login?second_factor=1")
+		return c.Redirect().Status(fiber.StatusFound).To(env.ConsolePath + "/login?second_factor=1")
 	}
 
 	if _, err := h.signedIn(c, u, "oidc"); err != nil {
@@ -137,7 +140,7 @@ func (h *Handler) OIDCCallback(c fiber.Ctx) error {
 
 	h.auditOIDC(c, u, u.Email, "signed in with single sign-on", "")
 
-	return c.Redirect().Status(fiber.StatusFound).To("/app/")
+	return c.Redirect().Status(fiber.StatusFound).To(env.ConsolePath + "/")
 }
 
 // oidcAccount finds the account for the claims: by the linked subject, then by email, then a new one when auto_register
@@ -256,7 +259,8 @@ func (h *Handler) CLIToken(c fiber.Ctx) error {
 // auditOIDC records a single sign-on step, which arrives as a GET the audit middleware leaves out.
 func (h *Handler) auditOIDC(c fiber.Ctx, u *usermodel.User, email, summary, reason string) {
 	e := &auditmodel.Entry{
-		ID: ids.New(), UserEmail: email, Summary: summary, Outcome: "ok", Action: "GET /app/api/auth/oidc/callback",
+		ID: ids.New(), UserEmail: email, Summary: summary, Outcome: "ok",
+		Action: "GET " + env.ConsolePath + "/api/auth/oidc/callback",
 		Method: c.Method(), Path: c.Path(), Status: fiber.StatusFound, RemoteAddr: c.IP(),
 	}
 	if u != nil {

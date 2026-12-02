@@ -90,4 +90,7 @@ type Delivery struct {
 	DurationMS     int        `json:"duration_ms"`
 	CreatedAt      time.Time  `json:"created_at"`
 	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+
+	// ClaimedUntil is the lease a worker holds the delivery under, set by a claim.
+	ClaimedUntil time.Time `json:"-"`
 }

@@ -60,11 +60,7 @@ func Endpoint(s Service, region string) string {
 }
 
 func envRegion() string {
-	if r := os.Getenv("AWS_REGION"); r != "" {
-		return r
-	}
-
-	return os.Getenv("AWS_DEFAULT_REGION")
+	return cmp.Or(os.Getenv("AWS_REGION"), os.Getenv("AWS_DEFAULT_REGION"))
 }
 
 // Region is the region to call when a caller named none: the environment, then hint (a fact the caller knows),
@@ -135,21 +131,11 @@ func (c *Client) Call(ctx context.Context, s Service, region, action string, in,
 		return err
 	}
 
-	var lastErr error
-	for attempt := range retries {
-		if attempt > 0 {
-			if !retry.Sleep(ctx, time.Duration(200<<attempt)*time.Millisecond) {
-				return ctx.Err()
-			}
-		}
+	return retry.Do(ctx, retries, 400*time.Millisecond, func() (bool, error) {
+		err := c.once(ctx, s, region, action, body, out)
 
-		lastErr = c.once(ctx, s, region, action, body, out)
-		if !retryable(lastErr) {
-			return lastErr
-		}
-	}
-
-	return lastErr
+		return retryable(err), err
+	})
 }
 
 func retryable(err error) bool {

@@ -75,15 +75,16 @@ func (s *Store) Get(ctx context.Context, id string) (*repomodel.Package, error) 
 		scanFull)
 }
 
-// AtPath reads a package of the repository's format served at path, the oldest when several dists hold the file.
+// AtPath reads a package of the repository's format served at path with its fields, the oldest when several dists
+// hold the file.
 func (s *Store) AtPath(ctx context.Context, repoID, format, path string) (*repomodel.Package, error) {
-	return database.One(s.QueryRow(ctx, `SELECT `+listColumns+fromPackages+`
+	return database.One(s.QueryRow(ctx, `SELECT `+listColumns+`, k.fields`+fromPackages+`
 		WHERE k.repo_id = ?
 			AND k.format = ?
 			AND k.path = ?
 		ORDER BY k.created_at
 		LIMIT 1`,
-		repoID, format, path), scanPackage)
+		repoID, format, path), scanFull)
 }
 
 // InDist reads every package of a format's dist with its fields.
@@ -272,4 +273,18 @@ func (s *Store) DeleteSnapshot(ctx context.Context, repoID, format, dist string)
 
 		return err
 	})
+}
+
+// Names reads the distinct names of a format's packages in the repository, sorted, limited to among when it is not
+// nil.
+func (s *Store) Names(ctx context.Context, repoID, format string, among []string) ([]string, error) {
+	var w database.Where
+	w.And("repo_id = ?", repoID)
+	w.And("format = ?", format)
+	if among != nil {
+		w.And("name = ANY(?)", among)
+	}
+
+	return database.List(ctx, s.Reader(true), database.Scan[string],
+		`SELECT DISTINCT name FROM packages `+w.String()+` ORDER BY name`, w.Args()...)
 }

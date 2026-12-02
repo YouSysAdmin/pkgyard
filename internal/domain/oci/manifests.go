@@ -1,9 +1,11 @@
 package oci
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
+	"github.com/yousysadmin/pkgyard/internal/core/blob"
 	"github.com/yousysadmin/pkgyard/internal/core/eventbus"
 	"github.com/yousysadmin/pkgyard/internal/core/limitio"
 	"github.com/yousysadmin/pkgyard/internal/core/metrics"
@@ -22,16 +25,29 @@ import (
 
 // descriptor is what a manifest says of a blob or another manifest.
 type descriptor struct {
-	MediaType    string   `json:"mediaType"`
-	Digest       string   `json:"digest"`
-	Size         int64    `json:"size"`
-	ArtifactType string   `json:"artifactType,omitempty"`
-	URLs         []string `json:"urls,omitempty"`
-	Platform     *struct {
-		OS           string `json:"os"`
-		Architecture string `json:"architecture"`
-		Variant      string `json:"variant,omitempty"`
-	} `json:"platform,omitempty"`
+	MediaType    string    `json:"mediaType"`
+	Digest       string    `json:"digest"`
+	Size         int64     `json:"size"`
+	ArtifactType string    `json:"artifactType,omitempty"`
+	URLs         []string  `json:"urls,omitempty"`
+	Platform     *platform `json:"platform,omitempty"`
+}
+
+// platform is what an index says a manifest runs on.
+type platform struct {
+	OS           string `json:"os"`
+	Architecture string `json:"architecture"`
+	Variant      string `json:"variant,omitempty"`
+}
+
+// String is the platform as os/arch, or os/arch/variant when it has one.
+func (p platform) String() string {
+	s := p.OS + "/" + p.Architecture
+	if p.Variant != "" {
+		s += "/" + p.Variant
+	}
+
+	return s
 }
 
 // manifestBody is what is read of a manifest or an index.
@@ -73,12 +89,21 @@ func (h *Handler) getManifest(c fiber.Ctx, req Request) error {
 	c.Set("Docker-Content-Digest", "sha256:"+m.Digest)
 	c.Set(fiber.HeaderETag, `"sha256:`+m.Digest+`"`)
 	_, byDigest := digestHex(req.Path.Ref)
-	c.Set(fiber.HeaderCacheControl, cacheControl(req.Repo, byDigest))
+	if byDigest {
+		c.Set(fiber.HeaderCacheControl, response.CacheByDigest(req.Repo.Public()))
+	} else {
+		c.Set(fiber.HeaderCacheControl, response.CacheControl(req.Repo.Public(), false))
+	}
+
 	if c.Method() == fiber.MethodHead {
-		return head(c, m.Size)
+		return response.Head(c, m.Size)
 	}
 
 	body, n, err := h.Runtime.Blob.Open(c.Context(), m.Digest)
+	if errors.Is(err, blob.ErrNotFound) {
+		return Fail(c, fiber.StatusNotFound, "MANIFEST_UNKNOWN", "the manifest's bytes are gone from the store")
+	}
+
 	if err != nil {
 		return response.Internal(c, err)
 	}
@@ -95,7 +120,7 @@ func (h *Handler) putManifest(c fiber.Ctx, req Request) error {
 	}
 
 	ctx := c.Context()
-	raw, err := limitio.ReadAll(body(c), manifestLimit)
+	raw, err := limitio.ReadAll(response.Body(c), manifestLimit)
 	if err != nil {
 		return Fail(c, fiber.StatusRequestEntityTooLarge, "MANIFEST_INVALID", "the manifest is larger than 4 MiB")
 	}
@@ -167,15 +192,8 @@ func (h *Handler) putManifest(c fiber.Ctx, req Request) error {
 			}
 
 			m.Children = append(m.Children, hex)
-			if p := d.Platform; p != nil {
-				platform := p.OS + "/" + p.Architecture
-				if p.Variant != "" {
-					platform += "/" + p.Variant
-				}
-
-				if !slices.Contains(m.Platforms, platform) {
-					m.Platforms = append(m.Platforms, platform)
-				}
+			if p := d.Platform; p != nil && !slices.Contains(m.Platforms, p.String()) {
+				m.Platforms = append(m.Platforms, p.String())
 			}
 		}
 
@@ -199,7 +217,7 @@ func (h *Handler) putManifest(c fiber.Ctx, req Request) error {
 		}
 	}
 
-	if _, _, err := h.Runtime.Blob.Put(ctx, strings.NewReader(string(raw))); err != nil {
+	if _, _, err := h.Runtime.Blob.Put(ctx, bytes.NewReader(raw)); err != nil {
 		return response.Internal(c, err)
 	}
 
@@ -218,7 +236,7 @@ func (h *Handler) putManifest(c fiber.Ctx, req Request) error {
 		c.Set("OCI-Subject", "sha256:"+m.Subject)
 	}
 
-	return c.SendStatus(fiber.StatusCreated)
+	return response.Empty(c, fiber.StatusCreated)
 }
 
 // deleteManifest removes a manifest by digest, with its tags, or a tag alone.
@@ -248,7 +266,7 @@ func (h *Handler) deleteManifest(c fiber.Ctx, req Request) error {
 
 	h.event("package.deleted", req, req.Path.Ref, m)
 
-	return c.SendStatus(fiber.StatusAccepted)
+	return response.Empty(c, fiber.StatusAccepted)
 }
 
 // tags lists an image's tags, n at a time after last when asked, a Link to the next page when there may be one.

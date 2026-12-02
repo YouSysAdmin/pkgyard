@@ -48,19 +48,8 @@ func (h *Handler) cachedImages(c fiber.Ctx, r *repomodel.Repo) error {
 	sizes := map[string]map[string]int64{}
 	byDigest := map[string]map[string]*mirrormodel.Entry{}
 	var tags []*mirrormodel.Entry
-	out := ImagesResponse{Images: []Image{}, Cached: true}
-	index := map[string]int{}
-	base := repo.ImageBase(c, h.Runtime.Config, r)
-	add := func(image string) *Image {
-		i, ok := index[image]
-		if !ok {
-			out.Images = append(out.Images, Image{Image: image, Reference: base + "/" + image, Tags: []TagInfo{}})
-			i = len(out.Images) - 1
-			index[image] = i
-		}
-
-		return &out.Images[i]
-	}
+	out := newImageList(repo.ImageBase(c, h.Runtime.Config, r))
+	out.Cached = true
 
 	for _, e := range entries {
 		kind, image, ref := cachedPath(e.Path)
@@ -68,7 +57,7 @@ func (h *Handler) cachedImages(c fiber.Ctx, r *repomodel.Repo) error {
 			continue
 		}
 
-		add(image).Size += e.Size
+		out.add(image).Size += e.Size
 		switch kind {
 		case "blobs":
 			if sizes[image] == nil {
@@ -122,7 +111,7 @@ func (h *Handler) cachedImages(c fiber.Ctx, r *repomodel.Repo) error {
 		}
 
 		used := e.LastAccessAt
-		img := add(image)
+		img := out.add(image)
 		img.Tags = append(img.Tags, TagInfo{Tag: tag, Digest: "sha256:" + e.BlobHash, MediaType: p.mediaType,
 			Platforms: p.platforms, Size: size, UpdatedAt: e.FetchedAt, LastUsedAt: &used, Pinned: e.Pinned})
 	}
@@ -134,7 +123,7 @@ func (h *Handler) cachedImages(c fiber.Ctx, r *repomodel.Repo) error {
 
 	sortImages(out.Images)
 
-	return response.Success(c, out)
+	return response.Success(c, out.ImagesResponse)
 }
 
 // readCached reads a cached manifest's kind, blobs, the manifests an index names and their platforms, nothing of
@@ -168,15 +157,8 @@ func (h *Handler) readCached(c fiber.Ctx, e *mirrormodel.Entry) *parsed {
 
 	for _, m := range mb.Manifests {
 		p.children = append(p.children, strings.TrimPrefix(m.Digest, "sha256:"))
-		if pl := m.Platform; pl != nil && pl.OS != "unknown" {
-			platform := pl.OS + "/" + pl.Architecture
-			if pl.Variant != "" {
-				platform += "/" + pl.Variant
-			}
-
-			if !slices.Contains(p.platforms, platform) {
-				p.platforms = append(p.platforms, platform)
-			}
+		if pl := m.Platform; pl != nil && pl.OS != "unknown" && !slices.Contains(p.platforms, pl.String()) {
+			p.platforms = append(p.platforms, pl.String())
 		}
 	}
 
@@ -194,6 +176,29 @@ func (h *Handler) dropManifest(c fiber.Ctx, r *repomodel.Repo, image, hex string
 	for _, e := range entries {
 		if e.BlobHash == hex {
 			paths = append(paths, e.Path)
+		}
+	}
+
+	return h.dropCached(c, r, paths, nil)
+}
+
+// dropImage makes a mirror forget an image: its tag list, manifests and blobs, never those of an image under it.
+func (h *Handler) dropImage(c fiber.Ctx, r *repomodel.Repo, image string) error {
+	if image == "" {
+		return response.BadRequest(c, "name the image to drop, ?image=")
+	}
+
+	paths := []string{"tags/" + image}
+	for _, prefix := range []string{"manifests/" + image + "/", "blobs/" + image + "/"} {
+		entries, err := h.Runtime.Store.Mirror.Entries(c.Context(), r.ID, Format, prefix)
+		if err != nil {
+			return response.Internal(c, err)
+		}
+
+		for _, e := range entries {
+			if _, of, _ := cachedPath(e.Path); of == image {
+				paths = append(paths, e.Path)
+			}
 		}
 	}
 

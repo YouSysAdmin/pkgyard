@@ -99,10 +99,10 @@ func (k *Key) KeyID() string {
 	return fp[len(fp)-16:]
 }
 
-// Identity is the key's first user id, name <email>.
+// Identity is the key's primary user id, name <email>.
 func (k *Key) Identity() string {
-	for name := range k.entity.Identities {
-		return name
+	if id := k.entity.PrimaryIdentity(); id != nil {
+		return id.Name
 	}
 
 	return ""
@@ -214,18 +214,12 @@ func (k *Key) DetachSignBinary(data []byte) ([]byte, error) {
 // Verify checks a detached signature, armored or not, of data against the key, for the tests and for an import
 // that is checked before it is stored.
 func (k *Key) Verify(data, signature []byte) error {
-	ring := openpgp.EntityList{k.entity}
-	sig := io.Reader(bytes.NewReader(signature))
-	if bytes.HasPrefix(bytes.TrimSpace(signature), []byte("-----BEGIN")) {
-		block, err := armor.Decode(bytes.NewReader(signature))
-		if err != nil {
-			return err
-		}
-
-		sig = block.Body
+	sig, err := signatureReader(signature)
+	if err != nil {
+		return err
 	}
 
-	_, err := openpgp.CheckDetachedSignature(ring, bytes.NewReader(data), sig, config())
+	_, err = openpgp.CheckDetachedSignature(openpgp.EntityList{k.entity}, bytes.NewReader(data), sig, config())
 
 	return err
 }

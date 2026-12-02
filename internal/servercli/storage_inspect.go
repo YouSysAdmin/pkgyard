@@ -1,6 +1,7 @@
 package servercli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -116,7 +117,7 @@ func which(ctx context.Context, out io.Writer, rt *env.Runtime, hash string) err
 
 		w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 		for _, r := range byHash[h] {
-			_, _ = fmt.Fprintf(w, "  %s\t%s/%s\t%s\t%s\n", r.Kind, r.Project, r.Repo, r.Format, dash(r.Path))
+			_, _ = fmt.Fprintf(w, "  %s\t%s/%s\t%s\t%s\n", r.Kind, r.Project, r.Repo, r.Format, cmp.Or(r.Path, "-"))
 		}
 
 		_ = w.Flush()
@@ -170,7 +171,7 @@ cut to 12 characters, storage which takes it.`,
 				}
 
 				_, _ = fmt.Fprintf(w, "%s/%s\t%s\t%s\t%s\t%s\t%s\n", r.Project, r.Repo, r.Kind, r.Format, size,
-					text.ShortHash(r.Hash), dash(r.Path))
+					text.ShortHash(r.Hash), cmp.Or(r.Path, "-"))
 			}
 
 			_ = w.Flush()
@@ -249,14 +250,6 @@ func blobFilter(args []string) (store.BlobFilter, error) {
 	}
 
 	return store.BlobFilter{Project: project, Repo: repo}, nil
-}
-
-func dash(s string) string {
-	if s == "" {
-		return "-"
-	}
-
-	return s
 }
 
 // storage check compares the store with the database.

@@ -77,7 +77,7 @@ func (h *Handler) Get(c fiber.Ctx) error {
 
 // answer writes a repository with where clients reach it and the places it holds packages in.
 func (h *Handler) answer(c fiber.Ctx, r *repomodel.Repo) error {
-	return h.answerWith(c, r, func(c fiber.Ctx, data any) error { return response.Success(c, data) })
+	return h.answerWith(c, r, response.Success)
 }
 
 // answerWith is answer through write, response.Created for a new repository.
@@ -336,10 +336,10 @@ func given(s *string) *string {
 
 // systemOnly names the first setting given that only a system repository has, empty for none.
 func systemOnly(arches, browse, keep, key, sign bool) string {
-	for name, given := range map[string]bool{"architectures": arches, "browse": browse, "keep_versions": keep,
-		"signing_key": key, "sign_packages": sign} {
+	names := []string{"architectures", "browse", "keep_versions", "signing_key", "sign_packages"}
+	for i, given := range []bool{arches, browse, keep, key, sign} {
 		if given {
-			return name
+			return names[i]
 		}
 	}
 
@@ -616,14 +616,12 @@ func checkArches(in []string) ([]string, error) {
 			return nil, fmt.Errorf("%q is not an architecture, name one of %s", a, strings.Join(pkgformat.CommonArches, ", "))
 		}
 
-		if !slices.Contains(out, a) {
-			out = append(out, a)
-		}
+		out = append(out, a)
 	}
 
 	slices.Sort(out)
 
-	return out, nil
+	return slices.Compact(out), nil
 }
 
 // Arches are the architectures a repository's dists are indexed for, in the common words: its own, the defaults when
@@ -661,7 +659,6 @@ type upstreamChange struct {
 	Format string
 }
 
-// dockerHubNames are the names Docker Hub goes by, its registry API being at registry-1.docker.io alone.
 // hostName is a DNS name in ASCII: labels of letters, digits, hyphens and underscores, dot separated.
 var hostName = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?(\.[A-Za-z0-9_]([A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*\.?$`)
 
@@ -677,6 +674,7 @@ func validHost(h string) bool {
 // osUpstreamPath is the path an OS mirror's upstream may have, nothing a shell or sed reads as syntax.
 var osUpstreamPath = regexp.MustCompile(`^[A-Za-z0-9._~/-]*$`)
 
+// dockerHubNames are the names Docker Hub goes by, its registry API being at registry-1.docker.io alone.
 var dockerHubNames = map[string]bool{"docker.io": true, "index.docker.io": true, "hub.docker.com": true,
 	"registry.hub.docker.com": true, "registry-1.docker.io": true}
 
@@ -949,7 +947,7 @@ func checkProtected(t repomodel.Type, in []string) ([]string, error) {
 	out := []string{}
 	for _, tag := range in {
 		tag = strings.TrimSpace(tag)
-		if tag == "" || slices.Contains(out, tag) {
+		if tag == "" {
 			continue
 		}
 
@@ -962,7 +960,7 @@ func checkProtected(t repomodel.Type, in []string) ([]string, error) {
 
 	slices.Sort(out)
 
-	return out, nil
+	return slices.Compact(out), nil
 }
 
 // privateName is an npm name or a scope standing for every name under it.

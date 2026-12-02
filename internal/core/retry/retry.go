@@ -20,6 +20,25 @@ func Sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+// Do calls fn up to attempts times while it asks for another, waiting base before the second call and twice the
+// wait before each one after. The error is fn's last, or ctx's when it ended during a wait.
+func Do(ctx context.Context, attempts int, base time.Duration, fn func() (again bool, err error)) error {
+	var err error
+	for i := range attempts {
+		if i > 0 && !Sleep(ctx, base<<(i-1)) {
+			return ctx.Err()
+		}
+
+		var again bool
+		again, err = fn()
+		if !again {
+			return err
+		}
+	}
+
+	return err
+}
+
 // Every calls fn each d until ctx ends, the first time after d.
 func Every(ctx context.Context, d time.Duration, fn func()) {
 	t := time.NewTicker(d)

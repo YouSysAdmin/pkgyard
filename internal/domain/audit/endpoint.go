@@ -17,12 +17,6 @@ type Handler struct {
 	Runtime *env.Runtime
 }
 
-// ListResponse is a page of entries.
-type ListResponse struct {
-	Entries []*auditmodel.Entry `json:"entries"`
-	Total   int                 `json:"total"`
-}
-
 // List pages the trail, filtered by ?user_id=, ?action= (a word of the summary), ?target=, ?outcome= or ?project=
 // (the project the request was made in, by id or name).
 func (h *Handler) List(c fiber.Ctx) error {

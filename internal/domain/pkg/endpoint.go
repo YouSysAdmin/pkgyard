@@ -1,7 +1,6 @@
 package pkg
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +11,6 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
-	"github.com/yousysadmin/pkgyard/internal/core/eventbus"
 	"github.com/yousysadmin/pkgyard/internal/core/ids"
 	"github.com/yousysadmin/pkgyard/internal/core/metrics"
 	"github.com/yousysadmin/pkgyard/internal/core/paging"
@@ -119,7 +117,7 @@ func (h *Handler) Delete(c fiber.Ctx) error {
 		return err
 	}
 
-	h.publish(EventDeleted, r, p)
+	Publish(h.Runtime, EventDeleted, r, p, nil)
 
 	return response.NoContent(c)
 }
@@ -166,7 +164,7 @@ func (h *Handler) Upload(c fiber.Ctx) error {
 		return response.Coded(c, fiber.StatusRequestEntityTooLarge, ErrTooLarge.Error())
 	}
 
-	sp, err := Spool(body(c), limit)
+	sp, err := Spool(response.Body(c), limit)
 	if errors.Is(err, ErrTooLarge) {
 		return response.Coded(c, fiber.StatusRequestEntityTooLarge, err.Error())
 	}
@@ -289,7 +287,7 @@ func (h *Handler) Upload(c fiber.Ctx) error {
 	}
 
 	metrics.PackagesUploaded.Add(p.Format)
-	h.publish(EventUploaded, r, p)
+	Publish(h.Runtime, EventUploaded, r, p, nil)
 
 	return response.Created(c, GetResponse{Package: p})
 }
@@ -440,15 +438,6 @@ func (h *Handler) republish(c fiber.Ctx, r *repomodel.Repo, format, dist string)
 	return nil
 }
 
-// body is the request body as a reader: the stream a large upload arrives as, or the bytes of a small one.
-func body(c fiber.Ctx) io.Reader {
-	if c.Request().IsBodyStream() {
-		return c.Request().BodyStream()
-	}
-
-	return bytes.NewReader(c.Body())
-}
-
 // place names where a package is, its dist and component as far as the format has them.
 func place(p *repomodel.Package) string {
 	switch {
@@ -459,10 +448,4 @@ func place(p *repomodel.Package) string {
 	default:
 		return "the repository"
 	}
-}
-
-func (h *Handler) publish(kind string, r *repomodel.Repo, p *repomodel.Package) {
-	h.Runtime.Events.Publish(eventbus.Event{Type: kind, RepoID: r.ID, Repo: r.Name, ProjectID: r.ProjectID,
-		Payload: map[string]any{"id": p.ID, "name": p.Name, "version": p.Version, "arch": p.Arch, "format": p.Format,
-			"dist": p.Dist, "component": p.Component, "path": p.Path, "sha256": p.BlobHash, "size": p.Size}})
 }

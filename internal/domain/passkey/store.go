@@ -31,15 +31,6 @@ func (s *Store) ListForUser(ctx context.Context, userID string) ([]*passkeymodel
 		ORDER BY created_at`, userID)
 }
 
-// Put stores a new passkey.
-func (s *Store) Put(ctx context.Context, p *passkeymodel.Passkey) error {
-	_, err := s.Exec(ctx, `
-		INSERT INTO passkeys (id, user_id, credential_id, name, credential, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`, p.ID, p.UserID, p.CredentialID, p.Name, p.Credential, p.CreatedAt)
-
-	return err
-}
-
 // Add stores a passkey while the account holds fewer than limit, with the recovery codes of a first factor in the
 // same transaction, nil keeping those it holds. The account's row is locked, so enrolments finished together count
 // each other. False is an account at its limit, nothing stored.

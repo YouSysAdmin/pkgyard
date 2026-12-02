@@ -1,7 +1,6 @@
 package pypi
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -13,12 +12,10 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
-	"github.com/yousysadmin/pkgyard/internal/core/eventbus"
 	"github.com/yousysadmin/pkgyard/internal/core/ids"
 	"github.com/yousysadmin/pkgyard/internal/core/limitio"
 	"github.com/yousysadmin/pkgyard/internal/core/metrics"
 	"github.com/yousysadmin/pkgyard/internal/core/response"
-	"github.com/yousysadmin/pkgyard/internal/database"
 	"github.com/yousysadmin/pkgyard/internal/domain"
 	"github.com/yousysadmin/pkgyard/internal/domain/pkg"
 	repomodel "github.com/yousysadmin/pkgyard/internal/models/repo"
@@ -61,7 +58,7 @@ func (h *Handler) upload(c fiber.Ctx, req Request) error {
 		}
 	}()
 
-	mr := multipart.NewReader(body(c), params["boundary"])
+	mr := multipart.NewReader(response.Body(c), params["boundary"])
 	for {
 		part, err := mr.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -137,11 +134,6 @@ func (h *Handler) store(c fiber.Ctx, req Request, userID, email, filename string
 		return text(c, fiber.StatusConflict, "File already exists: "+filename)
 	}
 
-	hash, size, err := h.Runtime.Blob.Put(ctx, sp.Reader())
-	if err != nil {
-		return response.Internal(c, err)
-	}
-
 	fields := map[string]any{FieldFilename: filename, FieldProject: d.Project, FieldRequiresPython: d.RequiresPython}
 	if d.Metadata != nil {
 		sum := sha256.Sum256(d.Metadata)
@@ -150,11 +142,10 @@ func (h *Handler) store(c fiber.Ctx, req Request, userID, email, filename string
 
 	p := &repomodel.Package{
 		ID: ids.New(), RepoID: req.Repo.ID, Format: Format, Name: d.Name, Version: d.Version, Arch: d.Tags,
-		Path: path, BlobHash: hash, Size: size, MD5: sp.MD5, SHA1: sp.SHA1, SHA512: sp.SHA512, Summary: d.Summary,
-		Fields: fields, UploadedBy: email,
+		Path: path, Summary: d.Summary, Fields: fields, UploadedBy: email,
 	}
-	if err := h.Runtime.Store.Package.Create(ctx, p, userID); err != nil {
-		if database.UniqueViolation(err, "") {
+	if err := pkg.Commit(ctx, h.Runtime, sp, p, userID); err != nil {
+		if errors.Is(err, pkg.ErrExists) {
 			return text(c, fiber.StatusConflict, fmt.Sprintf("File already exists: %s %s for %s is uploaded",
 				d.Project, d.Version, d.Tags))
 		}
@@ -163,19 +154,7 @@ func (h *Handler) store(c fiber.Ctx, req Request, userID, email, filename string
 	}
 
 	metrics.PackagesUploaded.Add(Format)
-	h.Runtime.Events.Publish(eventbus.Event{Type: "package.uploaded", RepoID: req.Repo.ID, Repo: req.Repo.Name,
-		ProjectID: req.Repo.ProjectID, Payload: map[string]any{"id": p.ID, "name": p.Name, "version": p.Version,
-			"arch": p.Arch, "format": Format, "dist": "", "component": "", "path": p.Path, "sha256": p.BlobHash,
-			"size": p.Size}})
+	pkg.Publish(h.Runtime, pkg.EventUploaded, req.Repo, p, nil)
 
 	return text(c, fiber.StatusOK, "OK")
-}
-
-// body is the request body, the stream a large one arrives as or the bytes of a small one.
-func body(c fiber.Ctx) io.Reader {
-	if c.Request().IsBodyStream() {
-		return c.Request().BodyStream()
-	}
-
-	return bytes.NewReader(c.Body())
 }

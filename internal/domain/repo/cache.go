@@ -3,12 +3,12 @@ package repo
 import (
 	"cmp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 
+	"github.com/yousysadmin/pkgyard/internal/core/paging"
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	"github.com/yousysadmin/pkgyard/internal/domain/mirror"
 	repomodel "github.com/yousysadmin/pkgyard/internal/models/repo"
@@ -50,9 +50,8 @@ func (h *Handler) Cache(c fiber.Ctx) error {
 		return response.BadRequest(c, "kind must be packages or indexes")
 	}
 
-	limit, _ := strconv.Atoi(c.Query("limit", "50"))
-	offset, _ := strconv.Atoi(c.Query("offset", "0"))
-	limit, offset = min(max(limit, 1), 500), max(offset, 0)
+	pg := paging.Within(c, 500)
+	limit, offset := pg.Limit, pg.Offset
 	entries, total, err := h.Runtime.Store.Mirror.CachePage(c.Context(), r.ID, format, c.Query("q"), kind, limit,
 		offset)
 	if err != nil {
@@ -71,7 +70,7 @@ func (h *Handler) Cache(c fiber.Ctx) error {
 	for _, e := range entries {
 		f := CachedFile{Path: e.Path, Index: names[e.Path], Size: e.Size, Kind: mirror.KindOf(format, e.Path,
 			e.Immutable), Immutable: e.Immutable, Pinned: e.Pinned, FetchedAt: e.FetchedAt, LastUsedAt: e.LastAccessAt}
-		if f.Kind == "package" {
+		if f.Kind == mirror.KindPackage {
 			f.Name, f.Version, _ = mirror.PackageOf(format, e.Path)
 		}
 
@@ -182,7 +181,7 @@ func (h *Handler) UpstreamPackages(c fiber.Ctx) error {
 		list = slices.DeleteFunc(list, func(l mirror.Listed) bool { return kept[l.Path] != want })
 	}
 
-	compare := func(a, b string) int { return strings.Compare(a, b) }
+	compare := strings.Compare
 	if f, ok := formats.Get(format); ok {
 		compare = f.CompareVersions
 	}
@@ -192,9 +191,8 @@ func (h *Handler) UpstreamPackages(c fiber.Ctx) error {
 			b.Target), strings.Compare(a.Arch, b.Arch))
 	})
 
-	limit, _ := strconv.Atoi(c.Query("limit", "50"))
-	offset, _ := strconv.Atoi(c.Query("offset", "0"))
-	limit, offset = min(max(limit, 1), 500), max(offset, 0)
+	pg := paging.Within(c, 500)
+	limit, offset := pg.Limit, pg.Offset
 	page := list[min(offset, len(list)):min(offset+limit, len(list))]
 	if kept == nil {
 		if kept, err = h.cachedOf(c, r.ID, format, page); err != nil {

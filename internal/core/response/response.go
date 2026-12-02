@@ -6,9 +6,11 @@
 package response
 
 import (
+	"bytes"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"log/slog"
 
 	"github.com/gofiber/fiber/v3"
@@ -164,4 +166,53 @@ func Marshal(v any) ([]byte, error) {
 // or a mistyped value instead of absorbing it.
 func Unmarshal(data []byte, v any) error {
 	return json.Unmarshal(data, v, jsonnum.Options)
+}
+
+// Head answers a HEAD with the length a GET would send and no body. SendStatus would write the status text as the
+// body and set its length.
+func Head(c fiber.Ctx, size int64) error {
+	c.Response().SkipBody = true
+	c.Response().Header.SetContentLength(int(size))
+
+	return nil
+}
+
+// Empty writes status with no body, where SendStatus would write the status text.
+func Empty(c fiber.Ctx, status int) error {
+	c.Status(status)
+	c.Response().ResetBody()
+
+	return nil
+}
+
+// CacheControl lets shared caches keep a public repository's files. One that never changes is kept a day, one that
+// changes is asked for again every time.
+func CacheControl(public, immutable bool) string {
+	if immutable {
+		return cacheScope(public) + ", max-age=86400"
+	}
+
+	return cacheScope(public) + ", no-cache"
+}
+
+// CacheByDigest lets caches keep a file named by its digest for a year, the name being its content.
+func CacheByDigest(public bool) string {
+	return cacheScope(public) + ", max-age=31536000, immutable"
+}
+
+func cacheScope(public bool) string {
+	if public {
+		return "public"
+	}
+
+	return "private"
+}
+
+// Body is the request body as a reader: the stream a large upload arrives as, or the bytes of a small one.
+func Body(c fiber.Ctx) io.Reader {
+	if c.Request().IsBodyStream() {
+		return c.Request().BodyStream()
+	}
+
+	return bytes.NewReader(c.Body())
 }

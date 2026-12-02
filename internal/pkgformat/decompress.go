@@ -19,22 +19,55 @@ var (
 	magicZstd = []byte{0x28, 0xb5, 0x2f, 0xfd}
 )
 
+// Compression is the file extension of the compression head starts with, .gz, .xz or .zst, empty for none.
+func Compression(head []byte) string {
+	switch {
+	case bytes.HasPrefix(head, magicGzip):
+		return ".gz"
+	case bytes.HasPrefix(head, magicXZ):
+		return ".xz"
+	case bytes.HasPrefix(head, magicZstd):
+		return ".zst"
+	default:
+		return ""
+	}
+}
+
+// Gzip compresses data at the best level without a name or a time, so the same data compresses to the same bytes.
+func Gzip(data []byte) ([]byte, error) {
+	var b bytes.Buffer
+	w, err := gzip.NewWriterLevel(&b, gzip.BestCompression)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := w.Write(data); err != nil {
+		return nil, err
+	}
+
+	if err := w.Close(); err != nil {
+		return nil, err
+	}
+
+	return b.Bytes(), nil
+}
+
 // Decompress reads r through the decompressor its first bytes name, gzip, xz or zstd, or as it is when they name
 // none. Close releases what the decompressor holds, it does not close r.
 func Decompress(r io.Reader) (io.ReadCloser, error) {
 	br := bufio.NewReader(r)
-	head, _ := br.Peek(6)
-	switch {
-	case bytes.HasPrefix(head, magicGzip):
+	head, _ := br.Peek(len(magicXZ))
+	switch Compression(head) {
+	case ".gz":
 		return gzip.NewReader(br)
-	case bytes.HasPrefix(head, magicXZ):
+	case ".xz":
 		x, err := xz.NewReader(br)
 		if err != nil {
 			return nil, err
 		}
 
 		return io.NopCloser(x), nil
-	case bytes.HasPrefix(head, magicZstd):
+	case ".zst":
 		z, err := zstd.NewReader(br, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(maxDecoderMemory),
 			zstd.WithDecoderMaxWindow(maxDecoderMemory))
 		if err != nil {

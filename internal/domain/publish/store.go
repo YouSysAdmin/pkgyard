@@ -187,21 +187,9 @@ func (s *Store) Backlog(ctx context.Context) (int, int, error) {
 	return waiting, failing, err
 }
 
-// Referenced is which of hashes a package or an index file names.
+// Referenced is which of hashes a row names.
 func (s *Store) Referenced(ctx context.Context, hashes []string) (map[string]bool, error) {
-	rows, err := s.Query(ctx, `
-		SELECT blob_hash FROM packages WHERE blob_hash = ANY(?)
-		UNION
-		SELECT blob_hash FROM index_files WHERE blob_hash = ANY(?)
-		UNION
-		SELECT blob_hash FROM upstream_cache WHERE blob_hash = ANY(?)
-		UNION
-		SELECT digest FROM oci_blobs WHERE digest = ANY(?)
-		UNION
-		SELECT digest FROM oci_manifests WHERE digest = ANY(?)
-		UNION
-		SELECT c FROM oci_uploads u, jsonb_array_elements_text(u.chunks) c WHERE c = ANY(?)`,
-		hashes, hashes, hashes, hashes, hashes, hashes)
+	rows, err := s.Query(ctx, `SELECT DISTINCT hash FROM (`+namedBlobs+`) x WHERE hash = ANY(?)`, hashes)
 	if err != nil {
 		return nil, err
 	}

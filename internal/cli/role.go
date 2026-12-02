@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"strconv"
 	"strings"
@@ -47,7 +48,7 @@ func newRoleListCmd(f *remoteFlags) *cobra.Command {
 
 			rows := make([][]string, 0, len(roles))
 			for _, r := range roles {
-				rows = append(rows, []string{r.Name, strconv.Itoa(r.Members), dash(strings.Join(r.Permissions, ","))})
+				rows = append(rows, []string{r.Name, strconv.Itoa(r.Members), cmp.Or(strings.Join(r.Permissions, ","), "-")})
 			}
 
 			table(cmd.OutOrStdout(), []string{"NAME", "MEMBERS", "PERMISSIONS"}, rows)
@@ -160,7 +161,7 @@ func printRole(cmd *cobra.Command, asJSON bool, r *projectmodel.Role) error {
 		return printJSON(cmd.OutOrStdout(), r)
 	}
 
-	printLine(cmd.OutOrStdout(), "%s  %s\n", r.Name, dash(strings.Join(r.Permissions, ",")))
+	printLine(cmd.OutOrStdout(), "%s  %s\n", r.Name, cmp.Or(strings.Join(r.Permissions, ","), "-"))
 
 	return nil
 }

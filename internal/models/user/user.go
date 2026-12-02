@@ -20,11 +20,13 @@ const (
 
 // Account types. A local account keeps its password and second factors here, an OIDC one signs
 // in at the identity provider, which owns both. A service account is a project's automation: no password,
-// no second factor, no console, only its tokens on /api/v1.
+// no second factor, no console, only its tokens on /api/v1. AccountToken is never stored: it marks the user an
+// access token stands for while its request runs.
 const (
 	AccountLocal   = "local"
 	AccountOIDC    = "oidc"
 	AccountService = "service"
+	AccountToken   = "token"
 )
 
 // User is a console account.

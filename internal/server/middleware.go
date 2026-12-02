@@ -192,7 +192,7 @@ func resolveAccess(rt *env.Runtime, c fiber.Ctx, raw string) (*domain.RequestCon
 	}
 
 	u := &usermodel.User{Email: tokenmodel.Label(cred.ProjectName, cred.Name), Role: usermodel.RoleMember,
-		AccountType: "token"}
+		AccountType: usermodel.AccountToken}
 
 	return &domain.RequestContext{User: u, Token: cred}, "", nil
 }
@@ -241,14 +241,22 @@ func notToken(h fiber.Handler) fiber.Handler {
 	}
 }
 
+// authorization splits the Authorization header into its scheme and the value after it, both trimmed.
+// A header of one word is a scheme with an empty value.
+func authorization(c fiber.Ctx) (scheme, value string) {
+	scheme, value, _ = strings.Cut(strings.TrimSpace(c.Get(fiber.HeaderAuthorization)), " ")
+
+	return scheme, strings.TrimSpace(value)
+}
+
 // bearer is the token of an Authorization: Bearer header, the scheme in any case.
 func bearer(c fiber.Ctx) (string, bool) {
-	h := c.Get(fiber.HeaderAuthorization)
-	if len(h) < 7 || !strings.EqualFold(h[:7], "bearer ") {
+	scheme, value := authorization(c)
+	if !strings.EqualFold(scheme, "Bearer") || value == "" {
 		return "", false
 	}
 
-	return strings.TrimSpace(h[7:]), true
+	return value, true
 }
 
 // credential reads the bearer header first, then the session cookie of the console's scheme. ok is false when the
@@ -269,12 +277,12 @@ func credential(cfg *env.Config, c fiber.Ctx) (raw string, viaCookie, ok bool) {
 // basicPassword is the password of a Basic authorization header, which is how apt, dnf, pacman and apk send a token.
 // The user name is not looked at.
 func basicPassword(c fiber.Ctx) (string, bool) {
-	scheme, value, ok := strings.Cut(c.Get(fiber.HeaderAuthorization), " ")
-	if !ok || !strings.EqualFold(scheme, "Basic") {
+	scheme, value := authorization(c)
+	if !strings.EqualFold(scheme, "Basic") || value == "" {
 		return "", false
 	}
 
-	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
+	decoded, err := base64.StdEncoding.DecodeString(value)
 	if err != nil {
 		return "", false
 	}
@@ -320,7 +328,7 @@ func repoCredential(rt *env.Runtime, secret string, c fiber.Ctx) (*domain.Reques
 	}
 
 	// gem push sends the API key as it is, with no scheme before it.
-	if raw := strings.TrimSpace(c.Get(fiber.HeaderAuthorization)); raw != "" && !strings.Contains(raw, " ") {
+	if raw, value := authorization(c); raw != "" && value == "" {
 		return resolveToken(rt, secret, c, raw, false, true)
 	}
 
@@ -378,5 +386,5 @@ func requireAdmin(c fiber.Ctx) error {
 func enrolPath(p string) bool {
 	p = strings.ToLower(path.Clean(p))
 
-	return strings.HasPrefix(p, "/app/api/auth/") && p != "/app/api/auth/cli-token"
+	return strings.HasPrefix(p, env.ConsolePath+"/api/auth/") && p != env.ConsolePath+"/api/auth/cli-token"
 }

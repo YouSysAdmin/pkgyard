@@ -210,20 +210,12 @@ func (s *Store) CachePage(ctx context.Context, repoID, format, q, kind string, l
 
 // DropEntries drops what was fetched for paths and under prefixes.
 func (s *Store) DropEntries(ctx context.Context, repoID, format string, paths, prefixes []string) (int, error) {
-	if paths == nil {
-		paths = []string{}
-	}
-
-	if prefixes == nil {
-		prefixes = []string{}
-	}
-
 	n, err := database.Affected(s.Exec(ctx, `
 		DELETE FROM upstream_cache
 		WHERE repo_id = ?
 			AND format = ?
 			AND (path = ANY(?) OR EXISTS (SELECT 1 FROM unnest(?::text[]) p WHERE starts_with(path, p)))`,
-		repoID, format, paths, prefixes))
+		repoID, format, nonNil(paths), nonNil(prefixes)))
 
 	return int(n), err
 }

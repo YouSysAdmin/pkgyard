@@ -108,7 +108,7 @@ func (h *Handler) browse(c fiber.Ctx, r *repomodel.Repo, dir string) error {
 		return response.Internal(c, err)
 	}
 
-	c.Set(fiber.HeaderCacheControl, cacheControl(r, false))
+	c.Set(fiber.HeaderCacheControl, response.CacheControl(r.Public(), false))
 	c.Set(fiber.HeaderContentType, fiber.MIMETextHTMLCharsetUTF8)
 	// The page runs no script and loads nothing from elsewhere.
 	c.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:")

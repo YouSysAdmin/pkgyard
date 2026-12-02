@@ -8,9 +8,6 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/models/permission"
 )
 
-// secretBytes is the randomness of a token secret.
-const secretBytes = 32
-
 // Handler serves the token routes.
 type Handler struct {
 	Runtime *env.Runtime

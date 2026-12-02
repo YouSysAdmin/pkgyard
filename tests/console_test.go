@@ -174,7 +174,8 @@ func TestEveryRouteComponentExists(t *testing.T) {
 			return
 		}
 
-		rel := path[strings.Index(path, "views/"):]
+		_, rel, _ := strings.Cut(path, "/views/")
+		rel = "views/" + rel
 		if strings.Contains(router, "'../"+rel+"'") {
 			return
 		}

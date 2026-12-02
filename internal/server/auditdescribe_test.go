@@ -48,6 +48,18 @@ func TestMatchActionPrefersLiterals(t *testing.T) {
 	}
 }
 
+// Fiber routes without case, so a path in another case is the same route, its parameters kept as sent.
+func TestMatchActionIgnoresCase(t *testing.T) {
+	a, params, ok := matchAction("POST", "/API/V1/Projects/AbC/Service-Accounts")
+	if !ok || a.kind != kindNew || params["id"] != "AbC" {
+		t.Fatalf("mixed case = %+v %v", a, params)
+	}
+
+	if a, _, ok := matchAction("POST", "/App/Api/Auth/2FA"); !ok || !a.bare {
+		t.Fatalf("mixed case sign-in step keeps its body: %+v", a)
+	}
+}
+
 func TestOutcomeAndSignIn(t *testing.T) {
 	if o, msg := outcome(403, map[string]any{"error": "no"}); o != "refused" || msg != "no" {
 		t.Fatal(o, msg)

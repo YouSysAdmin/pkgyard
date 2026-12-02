@@ -8,7 +8,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/yousysadmin/pkgyard/internal/apiclient"
 	"github.com/yousysadmin/pkgyard/internal/cli/usage"
+	"github.com/yousysadmin/pkgyard/internal/core/text"
 )
 
 // syncRow is a sync rule as the API lists it.
@@ -61,7 +63,7 @@ by its id, or by image:tags.`
 					result = cmp.Or(r.LastError, strings.Join(r.LastFetched, ", "), "-")
 				}
 
-				rows = append(rows, []string{r.ID[:8], r.Image + ":" + r.Tags, strconv.Itoa(r.Keep),
+				rows = append(rows, []string{text.ShortID(r.ID), r.Image + ":" + r.Tags, strconv.Itoa(r.Keep),
 					strings.Join(r.Platforms, ","), (time.Duration(r.EverySecs) * time.Second).String(), last, result})
 			}
 
@@ -86,6 +88,11 @@ by its id, or by image:tags.`
 				return usage.Errorf("--image and --tags are required")
 			}
 
+			hours, err := everyHours(every)
+			if err != nil {
+				return err
+			}
+
 			c, err := f.client()
 			if err != nil {
 				return err
@@ -95,7 +102,7 @@ by its id, or by image:tags.`
 				Rule syncRow `json:"rule"`
 			}
 			body := map[string]any{"image": image, "tags": tags, "keep": keep,
-				"platforms": usage.SplitList(platforms), "every_hours": int(every.Hours())}
+				"platforms": usage.SplitList(platforms), "every_hours": hours}
 			if err := c.Do(cmd.Context(), "POST", repoPath(args[0])+"/sync", body, &out); err != nil {
 				return err
 			}
@@ -104,7 +111,7 @@ by its id, or by image:tags.`
 				return printJSON(cmd.OutOrStdout(), out.Rule)
 			}
 
-			printLine(cmd.OutOrStdout(), "syncing %s:%s, rule %s\n", out.Rule.Image, out.Rule.Tags, out.Rule.ID[:8])
+			printLine(cmd.OutOrStdout(), "syncing %s:%s, rule %s\n", out.Rule.Image, out.Rule.Tags, text.ShortID(out.Rule.ID))
 
 			return nil
 		},
@@ -143,7 +150,12 @@ by its id, or by image:tags.`
 			}
 
 			if cmd.Flags().Changed("every") {
-				body["every_hours"] = int(setEvery.Hours())
+				hours, err := everyHours(setEvery)
+				if err != nil {
+					return err
+				}
+
+				body["every_hours"] = hours
 			}
 
 			if len(body) == 0 {
@@ -155,7 +167,7 @@ by its id, or by image:tags.`
 				return err
 			}
 
-			id, err := findRule(cmd, f, args[0], args[1])
+			id, err := findRule(cmd, c, args[0], args[1])
 			if err != nil {
 				return err
 			}
@@ -193,7 +205,7 @@ by its id, or by image:tags.`
 					return err
 				}
 
-				id, err := findRule(cmd, f, args[0], args[1])
+				id, err := findRule(cmd, c, args[0], args[1])
 				if err != nil {
 					return err
 				}
@@ -217,22 +229,22 @@ by its id, or by image:tags.`
 }
 
 // findRule is a rule's id from what names it: its id, the first characters of it, or image:tags.
-func findRule(cmd *cobra.Command, f *remoteFlags, repo, ref string) (string, error) {
-	c, err := f.client()
-	if err != nil {
-		return "", err
-	}
-
+func findRule(cmd *cobra.Command, c *apiclient.Client, repo, ref string) (string, error) {
 	rules, err := get[[]syncRow](cmd.Context(), c, "GET", repoPath(repo)+"/sync", nil, "rules")
 	if err != nil {
 		return "", err
 	}
 
-	for _, r := range rules {
-		if r.ID == ref || r.Image+":"+r.Tags == ref || (len(ref) >= 6 && strings.HasPrefix(r.ID, ref)) {
-			return r.ID, nil
-		}
+	return pick("sync rule", ref, rules, func(r syncRow) string { return r.ID }, func(r syncRow) bool {
+		return r.ID == ref || r.Image+":"+r.Tags == ref || (len(ref) >= 6 && strings.HasPrefix(r.ID, ref))
+	}, func(r syncRow) string { return r.Image + ":" + r.Tags })
+}
+
+// everyHours is a rule's period as the API takes it, whole hours from one to 720.
+func everyHours(every time.Duration) (int, error) {
+	if every < time.Hour || every > 720*time.Hour || every%time.Hour != 0 {
+		return 0, usage.Errorf("--every is whole hours, 1h at least, 720h at most")
 	}
 
-	return "", usage.Errorf("%s has no sync rule %s", repo, ref)
+	return int(every.Hours()), nil
 }

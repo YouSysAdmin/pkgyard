@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -278,8 +279,19 @@ func (h *Handler) PasskeyDelete(c fiber.Ctx) error {
 		return err
 	}
 
-	done, err := h.Runtime.Store.User.RemoveFactor(c.Context(), u.ID, c.Params("id"),
-		h.Runtime.Config.Auth.RequireSecondFactor)
+	// The event names the passkey as its owner knows it, read before it goes.
+	id := c.Params("id")
+	held, err := h.Runtime.Store.Passkey.ListForUser(c.Context(), u.ID)
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	i := slices.IndexFunc(held, func(p *passkeymodel.Passkey) bool { return p.ID == id })
+	if i < 0 {
+		return response.NotFound(c, "passkey not found")
+	}
+
+	done, err := h.Runtime.Store.User.RemoveFactor(c.Context(), u.ID, id, h.Runtime.Config.Auth.RequireSecondFactor)
 	if errors.Is(err, usermodel.ErrLastFactor) {
 		return lastFactorRefused(c)
 	}
@@ -292,8 +304,8 @@ func (h *Handler) PasskeyDelete(c fiber.Ctx) error {
 		return response.NotFound(c, "passkey not found")
 	}
 
-	h.Runtime.Log.Info("passkey removed", "user", u.ID, "passkey", c.Params("id"))
-	h.passkeyChanged(u, c.Params("id"), "removed")
+	h.Runtime.Log.Info("passkey removed", "user", u.ID, "passkey", id)
+	h.passkeyChanged(u, held[i].Name, "removed")
 
 	return response.NoContent(c)
 }

@@ -47,7 +47,8 @@ type PackageStore interface {
 	// Get reads a package with its fields.
 	Get(ctx context.Context, id string) (*repomodel.Package, error)
 
-	// AtPath is a package of the repository's format served at path, any of them when several dists hold the file.
+	// AtPath is a package of the repository's format served at path with its fields, any of them when several dists
+	// hold the file.
 	AtPath(ctx context.Context, repoID, format, path string) (*repomodel.Package, error)
 
 	// Create stores a new package uploaded by the account userID, one already in its dist and component is a
@@ -82,6 +83,9 @@ type PackageStore interface {
 
 	// Named reads every version of a package of a format with its fields, oldest first.
 	Named(ctx context.Context, repoID, format, name string) ([]*repomodel.Package, error)
+
+	// Names is the distinct names of a format's packages in the repository, sorted, limited to among when it is not nil.
+	Names(ctx context.Context, repoID, format string, among []string) ([]string, error)
 
 	// FormatStats counts every repository's packages and their bytes by format.
 	FormatStats(ctx context.Context) (count, size map[string]float64, err error)

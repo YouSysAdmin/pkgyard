@@ -24,16 +24,13 @@ import (
 // DefaultTokenDays is how long a token lasts when the request names no expiry.
 const DefaultTokenDays = env.DefaultServiceTokenDays
 
-// secretBytes is the randomness of a token secret.
-const secretBytes = 32
-
 // Handler serves the service accounts of the project :id names, to its owners and the administrators.
 type Handler struct {
 	Runtime *env.Runtime
 }
 
 // managed resolves the project :id names, by id or name, and refuses a caller who is neither one of its owners nor
-// an administrator. A service account manages nothing, whatever its role holds.
+// an administrator. The routes are a person's, requirePerson keeps service accounts and tokens out.
 func (h *Handler) managed(c fiber.Ctx) (*projectmodel.Project, error) {
 	p, err := domain.Load(c, "project", func(ctx context.Context) (*projectmodel.Project, error) {
 		return project.Find(ctx, h.Runtime.Store, c.Params("id"))
@@ -43,10 +40,6 @@ func (h *Handler) managed(c fiber.Ctx) (*projectmodel.Project, error) {
 	}
 
 	rc := domain.GetRequestContext(c)
-	if rc.IsService() {
-		return nil, response.Forbidden(c, "a service account does not manage service accounts")
-	}
-
 	if rc.User.IsAdmin() {
 		return p, nil
 	}
@@ -85,21 +78,6 @@ func (h *Handler) load(c fiber.Ctx) (*projectmodel.Project, *samodel.ServiceAcco
 	return p, sa, nil
 }
 
-// role finds one of the project's roles by id or name, refusing one that is not the project's.
-func (h *Handler) role(c fiber.Ctx, projectID, ref string) (*projectmodel.Role, error) {
-	r, err := project.FindRole(c.Context(), h.Runtime.Store, projectID, ref)
-	if err != nil {
-		return nil, response.Internal(c, err)
-	}
-
-	if r != nil {
-		return r, nil
-	}
-
-	return nil, response.BadRequestFields(c, "the project has no role "+ref,
-		[]validation.FieldError{{Field: "role", Rule: "role", Message: "not a role of the project"}})
-}
-
 // List returns the project's service accounts with their tokens.
 func (h *Handler) List(c fiber.Ctx) error {
 	p, resp := h.managed(c)
@@ -128,7 +106,7 @@ func (h *Handler) Create(c fiber.Ctx) error {
 		return resp
 	}
 
-	r, resp := h.role(c, p.ID, in.Role)
+	r, resp := project.LoadRole(c, h.Runtime.Store, p.ID, in.Role)
 	if resp != nil {
 		return resp
 	}
@@ -174,7 +152,7 @@ func (h *Handler) Update(c fiber.Ctx) error {
 	}
 
 	if in.Role != nil {
-		r, resp := h.role(c, p.ID, strings.TrimSpace(*in.Role))
+		r, resp := project.LoadRole(c, h.Runtime.Store, p.ID, strings.TrimSpace(*in.Role))
 		if resp != nil {
 			return resp
 		}
@@ -225,12 +203,10 @@ func (h *Handler) CreateToken(c fiber.Ctx) error {
 			[]validation.FieldError{{Field: "expires_in_days", Rule: "max", Message: msg}})
 	}
 
-	raw := crypto.RandomToken(secretBytes)
-
-	secret := samodel.TokenPrefix + raw
+	secret, hash := crypto.NewToken(samodel.TokenPrefix)
 	actor, email := domain.Actor(c)
 	now := time.Now().UTC()
-	t := &samodel.Token{ID: ids.New(), AccountID: sa.ID, Name: in.Name, TokenHash: crypto.HashToken(secret),
+	t := &samodel.Token{ID: ids.New(), AccountID: sa.ID, Name: in.Name, TokenHash: hash,
 		CreatedBy: actor, CreatedAt: now, ExpiresAt: now.AddDate(0, 0, days)}
 	if err := h.Runtime.Store.ServiceAccount.PutToken(c.Context(), t); err != nil {
 		return response.Internal(c, err)

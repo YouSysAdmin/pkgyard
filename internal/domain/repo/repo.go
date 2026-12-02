@@ -32,20 +32,22 @@ type Handler struct {
 	Mirror *mirror.Mirror
 }
 
+// PublicBase is the server's address as clients reach it: server.public_url when it is set, otherwise the address
+// the request came to.
+func PublicBase(c fiber.Ctx, cfg *env.Config) string {
+	return cmp.Or(strings.TrimSuffix(cfg.Server.PublicURL, "/"), c.BaseURL())
+}
+
 // URL is the address a client is pointed at for a repository: server.public_url when it is set, otherwise the
 // address the request came to.
 func URL(c fiber.Ctx, cfg *env.Config, r *repomodel.Repo) string {
-	base := cmp.Or(strings.TrimSuffix(cfg.Server.PublicURL, "/"), c.BaseURL())
-
-	return base + ServePrefix + "/" + r.Project + "/" + r.Name + "/"
+	return PublicBase(c, cfg) + ServePrefix + "/" + r.Project + "/" + r.Name + "/"
 }
 
 // ImageBase is where an OCI repository's images are named from, host/project/repository, as docker takes it: the
 // public URL's host, or the request's.
 func ImageBase(c fiber.Ctx, cfg *env.Config, r *repomodel.Repo) string {
-	base := cmp.Or(strings.TrimSuffix(cfg.Server.PublicURL, "/"), c.BaseURL())
-
-	_, host, _ := strings.Cut(base, "://")
+	_, host, _ := strings.Cut(PublicBase(c, cfg), "://")
 
 	return host + "/" + r.Project + "/" + r.Name
 }

@@ -1,12 +1,11 @@
 package pgp
 
 import (
+	"bufio"
 	"bytes"
 	"crypto"
 	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -15,6 +14,8 @@ import (
 	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/ProtonMail/go-crypto/openpgp/clearsign"
+
+	"github.com/yousysadmin/pkgyard/internal/core/digest"
 )
 
 // keyringMax bounds the public keys a keyring is read from, a distribution's keyring is tens of KB.
@@ -41,7 +42,7 @@ func ParseKeyring(data []byte) (*Keyring, error) {
 	var list openpgp.EntityList
 	var err error
 	if bytes.HasPrefix(bytes.TrimSpace(data), []byte("-----BEGIN")) {
-		list, err = openpgp.ReadArmoredKeyRing(bytes.NewReader(data))
+		list, err = readArmoredKeyRing(data)
 	} else {
 		list, err = openpgp.ReadKeyRing(bytes.NewReader(data))
 	}
@@ -61,6 +62,52 @@ func ParseKeyring(data []byte) (*Keyring, error) {
 	}
 
 	return &Keyring{list: list}, nil
+}
+
+// readArmoredKeyRing reads every armored block of data, keys exported one after another as a keyring file holds them.
+func readArmoredKeyRing(data []byte) (openpgp.EntityList, error) {
+	// Decode reuses a bufio.Reader this large, so each block starts where the last one ended.
+	r := bufio.NewReader(bytes.NewReader(data))
+	var list openpgp.EntityList
+	for {
+		block, err := armor.Decode(r)
+		if errors.Is(err, io.EOF) && len(list) > 0 {
+			return list, nil
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		if block.Type != openpgp.PublicKeyType && block.Type != openpgp.PrivateKeyType {
+			return nil, fmt.Errorf("a %s block was given, a public key is wanted", block.Type)
+		}
+
+		keys, err := openpgp.ReadKeyRing(block.Body)
+		if err != nil {
+			return nil, err
+		}
+
+		if _, err := io.Copy(io.Discard, block.Body); err != nil {
+			return nil, err
+		}
+
+		list = append(list, keys...)
+	}
+}
+
+// signatureReader is a detached signature as its packets, dearmored when armored.
+func signatureReader(signature []byte) (io.Reader, error) {
+	if !bytes.HasPrefix(bytes.TrimSpace(signature), []byte("-----BEGIN")) {
+		return bytes.NewReader(signature), nil
+	}
+
+	block, err := armor.Decode(bytes.NewReader(signature))
+	if err != nil {
+		return nil, err
+	}
+
+	return block.Body, nil
 }
 
 // parseRSA reads PEM blocks of RSA public keys.
@@ -110,8 +157,7 @@ func (k *Keyring) Fingerprints() []string {
 
 	for _, pub := range k.rsa {
 		der, _ := x509.MarshalPKIXPublicKey(pub)
-		sum := sha256.Sum256(der)
-		out = append(out, "sha256:"+hex.EncodeToString(sum[:]))
+		out = append(out, "sha256:"+digest.Hex(der))
 	}
 
 	return out
@@ -191,14 +237,9 @@ func (k *Keyring) Verify(data, signature []byte) error {
 // VerifyReader checks a detached signature, armored or not, of what r holds, read as it streams, as a pacman
 // package's .sig is.
 func (k *Keyring) VerifyReader(r io.Reader, signature []byte) error {
-	sig := io.Reader(bytes.NewReader(signature))
-	if bytes.HasPrefix(bytes.TrimSpace(signature), []byte("-----BEGIN")) {
-		block, err := armor.Decode(bytes.NewReader(signature))
-		if err != nil {
-			return err
-		}
-
-		sig = block.Body
+	sig, err := signatureReader(signature)
+	if err != nil {
+		return err
 	}
 
 	if _, err := openpgp.CheckDetachedSignature(k.list, r, sig, config()); err != nil {

@@ -10,9 +10,6 @@ import (
 // Name is the binary's name, in messages and help.
 const Name = "pkgyard-server"
 
-// ExitCode maps a command's error to the process exit status, as pkgyard does.
-func ExitCode(err error) int { return usage.ExitCode(err) }
-
 // NewRoot builds the root command. Errors are silenced here and printed once by main.
 func NewRoot() *cobra.Command {
 	root := usage.Root(Name, "The pkgyard server: API, repositories and console", pkg.Version)

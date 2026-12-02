@@ -138,6 +138,62 @@ func Strings(v any) []string {
 	return nil
 }
 
+// StringLists reads a map of string lists out of Fields, which holds one as map[string][]string when the format
+// put it there and as map[string]any once it was stored and read back.
+func StringLists(v any) map[string][]string {
+	switch m := v.(type) {
+	case map[string][]string:
+		return m
+	case map[string]any:
+		out := make(map[string][]string, len(m))
+		for k, l := range m {
+			out[k] = Strings(l)
+		}
+
+		return out
+	}
+
+	return map[string][]string{}
+}
+
+// First is the first value of key in m, empty for none.
+func First(m map[string][]string, key string) string {
+	if v := m[key]; len(v) > 0 {
+		return v[0]
+	}
+
+	return ""
+}
+
+// ReadKeyValues reads a file of key = value lines, a key repeated for each of its values, # for comments, as
+// pacman and apk write .PKGINFO. A file past limit bytes is refused as not a package of format.
+func ReadKeyValues(format, name string, r io.Reader, limit int) (map[string][]string, error) {
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil {
+		return nil, NotPackage(format, "%s: %v", name, err)
+	}
+
+	if len(data) > limit {
+		return nil, NotPackage(format, "%s larger than %d bytes", name, limit)
+	}
+
+	out := map[string][]string{}
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		key, value, ok := strings.Cut(line, "=")
+		if ok {
+			key = strings.TrimSpace(key)
+			out[key] = append(out[key], strings.TrimSpace(value))
+		}
+	}
+
+	return out, nil
+}
+
 // CommonArches are the words a repository names its architectures with, Debian's, each format says them its own way
 // (ArchFor).
 var CommonArches = []string{"amd64", "arm64", "armel", "armhf", "i386", "loong64", "ppc64el", "riscv64", "s390x"}

@@ -151,7 +151,8 @@ var patterns = func() map[string][]pattern {
 	return out
 }()
 
-// matches reports whether the pattern is for a path of these segments.
+// matches reports whether the pattern is for a path of these segments. Literal segments compare without case, as
+// Fiber routes them.
 func (p *pattern) matches(got []string) bool {
 	// A last segment of * takes the rest of the path, one segment or more.
 	n := len(p.segments)
@@ -165,7 +166,7 @@ func (p *pattern) matches(got []string) bool {
 			break
 		}
 
-		if !strings.HasPrefix(want, ":") && want != got[i] {
+		if !strings.HasPrefix(want, ":") && !strings.EqualFold(want, got[i]) {
 			return false
 		}
 	}
@@ -247,7 +248,7 @@ func objectName(ctx context.Context, rt *env.Runtime, params map[string]string, 
 }
 
 // summarize writes the sentence: verb, object and what changed.
-func summarize(ctx context.Context, rt *env.Runtime, a act, name string, body, resp map[string]any) string {
+func summarize(a act, name string, body, resp map[string]any) string {
 	var b strings.Builder
 	b.WriteString(a.verb)
 

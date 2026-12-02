@@ -1,6 +1,7 @@
 package rpm
 
 import (
+	"bufio"
 	"bytes"
 	"os"
 	"testing"
@@ -56,7 +57,7 @@ func TestSignPackage(t *testing.T) {
 			t.Errorf("%s: the content digest is %s, unsigned it is %s: %v", name, got, want, err)
 		}
 
-		sig, err := readSignature(data)
+		_, sig, _, err := readSignature(bufio.NewReader(bytes.NewReader(data)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -76,8 +77,4 @@ func TestSignPackage(t *testing.T) {
 	if once.Len() != twice.Len() {
 		t.Errorf("signing again grew the file: %d, %d", once.Len(), twice.Len())
 	}
-}
-
-func readSignature(data []byte) (*header, error) {
-	return readHeader(bytes.NewReader(data[96:]))
 }

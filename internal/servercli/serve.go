@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -200,22 +201,32 @@ func runServe(cmd *cobra.Command, _ []string) error {
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	go sweep(ctx, rt)
+	// The background workers outlive the HTTP shutdown, which may still hand them work, and end before the
+	// database closes.
+	work, stopWork := context.WithCancel(cmd.Context())
+	var wg sync.WaitGroup
+	defer func() {
+		stopWork()
+		wg.Wait()
+	}()
+
+	wg.Go(func() { sweep(work, rt) })
 
 	publisher := publish.New(rt)
 	rt.Publisher = publisher
-	go publisher.Run(ctx)
+	wg.Go(func() { publisher.Run(work) })
 
-	go webhook.Dispatch(rt).Run(ctx)
+	dispatcher := webhook.Dispatch(rt)
+	wg.Go(func() { dispatcher.Run(work) })
 
 	ahead := mirror.New(rt)
 	syncer := oci.NewSyncer(rt, ahead)
 	rt.Syncer = syncer
-	go syncer.Run(ctx)
+	wg.Go(func() { syncer.Run(work) })
 
 	refresher := mirror.NewRefresher(rt, ahead)
 	rt.Refresher = refresher
-	go refresher.Run(ctx)
+	wg.Go(func() { refresher.Run(work) })
 
 	errCh := make(chan error, 1)
 

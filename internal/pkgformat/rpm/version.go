@@ -1,6 +1,7 @@
 package rpm
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 )
@@ -10,12 +11,8 @@ import (
 func (Format) CompareVersions(a, b string) int {
 	ea, va, ra := evr(a)
 	eb, vb, rb := evr(b)
-	if ea != eb {
-		if ea < eb {
-			return -1
-		}
-
-		return 1
+	if c := cmp.Compare(ea, eb); c != 0 {
+		return c
 	}
 
 	if c := rpmvercmp(va, vb); c != 0 {
@@ -114,12 +111,8 @@ func rpmvercmp(a, b string) int {
 
 		if numeric {
 			x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
-			if len(x) != len(y) {
-				if len(x) > len(y) {
-					return 1
-				}
-
-				return -1
+			if c := cmp.Compare(len(x), len(y)); c != 0 {
+				return c
 			}
 		}
 

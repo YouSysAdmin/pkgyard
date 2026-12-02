@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 )
 
 // Scanner is what a row and a result set share, the argument of every scan function in the stores.
@@ -93,7 +94,7 @@ func Page[T any](ctx context.Context, q Querier, count, list string, args []any,
 		return nil, 0, err
 	}
 
-	rows, err := q.Query(ctx, list, append(append([]any{}, args...), limit, offset)...)
+	rows, err := q.Query(ctx, list, slices.Concat(args, []any{limit, offset})...)
 	if err != nil {
 		return nil, 0, err
 	}

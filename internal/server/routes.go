@@ -56,7 +56,7 @@ func registerRoutes(app *fiber.App, rt *env.Runtime) {
 	audited := auditLog(rt)
 
 	ah := auth.NewHandler(rt)
-	appAPI := app.Group("/app/api")
+	appAPI := app.Group(env.ConsolePath + "/api")
 
 	// A budget per address and per step that takes a credential, so a sign-in of three steps
 	// costs one of each and not three of one.

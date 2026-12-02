@@ -3,10 +3,8 @@ package deb
 import (
 	"bytes"
 	"cmp"
-	"compress/gzip"
 	"crypto/md5"  //nolint:gosec // a Release lists MD5Sum, apt reads the stronger ones beside it.
 	"crypto/sha1" //nolint:gosec // as MD5 above.
-	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
@@ -15,6 +13,7 @@ import (
 
 	"github.com/ulikunitz/xz"
 
+	"github.com/yousysadmin/pkgyard/internal/core/digest"
 	"github.com/yousysadmin/pkgyard/internal/pkgformat"
 )
 
@@ -38,7 +37,7 @@ func (Format) Index(in pkgformat.IndexInput) ([]pkgformat.File, error) {
 	for _, comp := range components {
 		for _, arch := range arches {
 			plain := packagesFile(in.Packages, comp, arch)
-			gz, err := gzipped(plain)
+			gz, err := pkgformat.Gzip(plain)
 			if err != nil {
 				return nil, err
 			}
@@ -73,7 +72,7 @@ func (Format) Index(in pkgformat.IndexInput) ([]pkgformat.File, error) {
 		parent, _, _ := strings.CutLast(f.Path, "/")
 		dir := base + parent + "/by-hash/"
 		files = append(files,
-			pkgformat.File{Path: dir + "SHA256/" + sha256Hex(f.Data), Data: f.Data},
+			pkgformat.File{Path: dir + "SHA256/" + digest.Hex(f.Data), Data: f.Data},
 			pkgformat.File{Path: dir + "SHA512/" + sha512Hex(f.Data), Data: f.Data},
 		)
 	}
@@ -165,7 +164,7 @@ func releaseFile(in pkgformat.IndexInput, components, arches []string, listed []
 	}{
 		{"MD5Sum", func(d []byte) string { s := md5.Sum(d); return hex.EncodeToString(s[:]) }}, //nolint:gosec // see the import.
 		{"SHA1", func(d []byte) string { s := sha1.Sum(d); return hex.EncodeToString(s[:]) }},  //nolint:gosec // see the import.
-		{"SHA256", sha256Hex},
+		{"SHA256", digest.Hex},
 		{"SHA512", sha512Hex},
 	} {
 		b.WriteString(sum.name)
@@ -178,28 +177,7 @@ func releaseFile(in pkgformat.IndexInput, components, arches []string, listed []
 	return b.Bytes()
 }
 
-func sha256Hex(d []byte) string { s := sha256.Sum256(d); return hex.EncodeToString(s[:]) }
-
 func sha512Hex(d []byte) string { s := sha512.Sum512(d); return hex.EncodeToString(s[:]) }
-
-// gzipped compresses without a name or a time, so the same Packages compresses to the same bytes.
-func gzipped(data []byte) ([]byte, error) {
-	var b bytes.Buffer
-	w, err := gzip.NewWriterLevel(&b, gzip.BestCompression)
-	if err != nil {
-		return nil, err
-	}
-
-	if _, err := w.Write(data); err != nil {
-		return nil, err
-	}
-
-	if err := w.Close(); err != nil {
-		return nil, err
-	}
-
-	return b.Bytes(), nil
-}
 
 func xzipped(data []byte) ([]byte, error) {
 	var b bytes.Buffer

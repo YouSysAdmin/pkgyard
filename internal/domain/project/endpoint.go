@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
@@ -63,7 +64,10 @@ func (h *Handler) Create(c fiber.Ctx) error {
 	}
 
 	p := &projectmodel.Project{ID: ids.New(), Name: strings.ToLower(in.Name), Description: in.Description}
-	role := &projectmodel.Role{ID: ids.New(), ProjectID: p.ID, Name: "Operators", Description: "Everything in the project.", Permissions: []string{permission.All}}
+	role := &projectmodel.Role{
+		ID: ids.New(), ProjectID: p.ID, Name: "Operators", Description: "Everything in the project.",
+		Permissions: []string{permission.All},
+	}
 	if err := h.Runtime.Store.Project.Create(c.Context(), p, role); err != nil {
 		return response.Internal(c, err)
 	}
@@ -122,12 +126,7 @@ func (h *Handler) Delete(c fiber.Ctx) error {
 // current is the request's project, which the role and member routes need:
 // an administrator looking at every project has to pick one.
 func current(c fiber.Ctx) (*domain.RequestContext, error) {
-	rc := domain.GetRequestContext(c)
-	if rc.Project == nil {
-		return nil, response.BadRequest(c, "choose a project")
-	}
-
-	return rc, nil
+	return domain.InProject(c, "roles and members are a project's")
 }
 
 // Roles lists the project's roles.
@@ -177,7 +176,10 @@ func (h *Handler) CreateRole(c fiber.Ctx) error {
 		return resp
 	}
 
-	r := &projectmodel.Role{ID: ids.New(), ProjectID: rc.ProjectID(), Name: in.Name, Description: in.Description, Permissions: in.Permissions}
+	r := &projectmodel.Role{
+		ID: ids.New(), ProjectID: rc.ProjectID(), Name: in.Name, Description: in.Description,
+		Permissions: in.Permissions,
+	}
 	if r.Permissions == nil {
 		r.Permissions = []string{}
 	}
@@ -203,7 +205,7 @@ func (h *Handler) uniqueRoleName(c fiber.Ctx, r *projectmodel.Role) error {
 
 	for _, other := range roles {
 		if other.ID != r.ID && strings.EqualFold(other.Name, r.Name) {
-			return response.Conflict(c, fmt.Sprintf("The project has a role named %s already", other.Name))
+			return response.Conflict(c, fmt.Sprintf("the project has a role named %s already", other.Name))
 		}
 	}
 
@@ -235,7 +237,7 @@ func (h *Handler) UpdateRole(c fiber.Ctx) error {
 	}
 
 	if in.Permissions != nil {
-		if resp := checkPermissions(c, rc, append(append([]string{}, *in.Permissions...), r.Permissions...)); resp != nil {
+		if resp := checkPermissions(c, rc, slices.Concat(*in.Permissions, r.Permissions)); resp != nil {
 			return resp
 		}
 
@@ -349,7 +351,7 @@ func (h *Handler) PutMember(c fiber.Ctx) error {
 
 	m := &projectmodel.Member{ProjectID: rc.ProjectID(), UserID: u.ID, Owner: in.Owner}
 	if in.Role != "" {
-		role, resp := h.findRole(c, rc, in.Role)
+		role, resp := LoadRole(c, h.Runtime.Store, rc.ProjectID(), in.Role)
 		if resp != nil {
 			return resp
 		}
@@ -398,19 +400,6 @@ func (h *Handler) coversRole(c fiber.Ctx, rc *domain.RequestContext, roleID stri
 	}
 
 	return nil
-}
-
-func (h *Handler) findRole(c fiber.Ctx, rc *domain.RequestContext, ref string) (*projectmodel.Role, error) {
-	r, err := FindRole(c.Context(), h.Runtime.Store, rc.ProjectID(), ref)
-	if err != nil {
-		return nil, response.Internal(c, err)
-	}
-
-	if r == nil {
-		return nil, response.BadRequest(c, "the project has no role "+ref)
-	}
-
-	return r, nil
 }
 
 // DeleteMember takes a user out of the project, an owner only by an owner, never the last one.

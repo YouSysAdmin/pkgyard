@@ -2,7 +2,7 @@ package mirror
 
 import (
 	"context"
-	"io"
+	"net/http"
 	"path"
 	"strings"
 
@@ -15,14 +15,20 @@ const (
 	KindIndexes  = "indexes"
 )
 
-// KindOf is the kind of one cached file, package or index: an index when it is asked for again, or named by its
-// digest, a package otherwise.
+// What KindOf says of one cached file.
+const (
+	KindPackage = "package"
+	KindIndex   = "index"
+)
+
+// KindOf is the kind of one cached file, KindPackage or KindIndex: an index when it is asked for again, or named by
+// its digest, a package otherwise.
 func KindOf(format, p string, immutable bool) string {
 	if !immutable || IndexPath(format, p) {
-		return "index"
+		return KindIndex
 	}
 
-	return "package"
+	return KindPackage
 }
 
 // IndexPath is true for an index file named by its digest, kept for good as a package is: an apt index by hash, an
@@ -79,27 +85,11 @@ func ByHashNames(ctx context.Context, rt *env.Runtime, repoID string, paths []st
 	out := map[string]string{}
 	releases := map[string][]byte{}
 	for _, p := range paths {
-		dir, file, ok := strings.Cut(p, "/by-hash/")
+		root, sub, algo, digest, ok := byHashOf(p)
 		if !ok {
 			continue
 		}
 
-		algo, digest, ok := strings.Cut(file, "/")
-		if !ok {
-			continue
-		}
-
-		i := strings.LastIndex(dir+"/", "dists/")
-		if i < 0 {
-			continue
-		}
-
-		suite, sub, ok := strings.Cut(dir[i+len("dists/"):], "/")
-		if !ok {
-			continue
-		}
-
-		root := dir[:i] + "dists/" + suite + "/"
 		release, seen := releases[root]
 		if !seen {
 			release = readRelease(ctx, rt, repoID, root)
@@ -118,22 +108,42 @@ func ByHashNames(ctx context.Context, rt *env.Runtime, repoID string, paths []st
 	return out
 }
 
+// byHashOf takes apart an apt path kept by its digest, dists/trixie/main/binary-amd64/by-hash/SHA256/<digest>: the
+// dist's root, dists/trixie/, the directory under it, main/binary-amd64, the algorithm and the digest.
+func byHashOf(p string) (root, sub, algo, digest string, ok bool) {
+	dir, file, ok := strings.Cut(p, "/by-hash/")
+	if !ok {
+		return "", "", "", "", false
+	}
+
+	algo, digest, ok = strings.Cut(file, "/")
+	if !ok {
+		return "", "", "", "", false
+	}
+
+	// Looked for in dir/ so a dir ending in dists is found, and cut past it, never past dir's end.
+	i := strings.LastIndex(dir+"/", "dists/")
+	if i < 0 || i+len("dists/") > len(dir) {
+		return "", "", "", "", false
+	}
+
+	suite, sub, ok := strings.Cut(dir[i+len("dists/"):], "/")
+	if !ok || suite == "" || sub == "" {
+		return "", "", "", "", false
+	}
+
+	return dir[:i] + "dists/" + suite + "/", sub, algo, digest, true
+}
+
 // readRelease reads the InRelease or Release of a dist the mirror keeps, nil when it keeps neither.
 func readRelease(ctx context.Context, rt *env.Runtime, repoID, root string) []byte {
 	for _, name := range []string{"InRelease", "Release"} {
 		e, err := rt.Store.Mirror.Entry(ctx, repoID, "apt", root+name)
-		if err != nil || e == nil || e.Status != 200 {
+		if err != nil || e == nil || e.Status != http.StatusOK {
 			continue
 		}
 
-		rc, _, err := rt.Blob.Open(ctx, e.BlobHash)
-		if err != nil {
-			continue
-		}
-
-		body, err := io.ReadAll(io.LimitReader(rc, releaseMax))
-		_ = rc.Close()
-		if err == nil {
+		if body, err := readEntry(ctx, rt, e, releaseMax); err == nil {
 			return body
 		}
 	}

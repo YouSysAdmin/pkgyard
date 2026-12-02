@@ -1,11 +1,8 @@
 package signingkey
 
 import (
-	"context"
-
 	"github.com/gofiber/fiber/v3"
 
-	"github.com/yousysadmin/pkgyard/internal/core/ids"
 	"github.com/yousysadmin/pkgyard/internal/core/pgp"
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	"github.com/yousysadmin/pkgyard/internal/core/validation"
@@ -17,19 +14,8 @@ import (
 // load resolves the key :key names, by id or name in the request's project, by id for an administrator over every
 // project.
 func (h *Handler) load(c fiber.Ctx) (*keymodel.Key, error) {
-	project, ref := domain.GetRequestContext(c).ProjectID(), c.Params("key")
-
-	return domain.Load(c, "signing key", func(ctx context.Context) (*keymodel.Key, error) {
-		if project != "" {
-			return h.Runtime.Store.SigningKey.Find(ctx, project, ref)
-		}
-
-		if !ids.Valid(ref) {
-			return nil, nil
-		}
-
-		return h.Runtime.Store.SigningKey.Get(ctx, ref)
-	})
+	return domain.LoadRef(c, "signing key", c.Params("key"), h.Runtime.Store.SigningKey.Find,
+		h.Runtime.Store.SigningKey.Get)
 }
 
 // List answers the project's keys.
@@ -55,9 +41,9 @@ func (h *Handler) Get(c fiber.Ctx) error {
 // Create makes a key in the project, or imports the armored private key the request carries. An imported key must
 // be unprotected: the server signs with it unattended.
 func (h *Handler) Create(c fiber.Ctx) error {
-	rc := domain.GetRequestContext(c)
-	if rc.ProjectID() == "" {
-		return response.BadRequest(c, "a key is made in a project, choose one first")
+	rc, err := domain.InProject(c, "a key is made in a project")
+	if err != nil {
+		return err
 	}
 
 	in, ok, resp := validation.Bind[createInput](c)
@@ -66,7 +52,6 @@ func (h *Handler) Create(c fiber.Ctx) error {
 	}
 
 	var key *pgp.Key
-	var err error
 	switch {
 	case in.PrivateKey != "" && in.Algorithm != "":
 		return response.BadRequest(c, "an imported key has its own algorithm, leave algorithm out")

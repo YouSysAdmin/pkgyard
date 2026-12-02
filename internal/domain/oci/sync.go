@@ -1,16 +1,15 @@
 package oci
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"io"
+	"net/http"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/yousysadmin/pkgyard/internal/core/env"
 	"github.com/yousysadmin/pkgyard/internal/core/metrics"
@@ -146,7 +145,7 @@ func (s *Syncer) run(ctx context.Context, r *ocimodel.SyncRule) ([]string, error
 
 // matching are the upstream's tags of the image a rule's glob matches, the newest keep by a version sort.
 func (s *Syncer) matching(ctx context.Context, up *mirrormodel.Upstream, r *ocimodel.SyncRule) ([]string, error) {
-	raw, _, err := s.read(ctx, up, "tags/"+r.Image)
+	_, raw, err := s.mirror.Read(ctx, up, "tags/"+r.Image, readMax)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +177,7 @@ func (s *Syncer) tag(ctx context.Context, up *mirrormodel.Upstream, r *ocimodel.
 	paths := []string{}
 	manifest := func(ref string) (*manifestBody, error) {
 		p := "manifests/" + r.Image + "/" + ref
-		raw, e, err := s.read(ctx, up, p)
+		e, raw, err := s.mirror.Read(ctx, up, p, readMax)
 		if err != nil {
 			return nil, err
 		}
@@ -204,8 +203,12 @@ func (s *Syncer) tag(ctx context.Context, up *mirrormodel.Upstream, r *ocimodel.
 
 	images := []*manifestBody{top}
 	for _, d := range top.Manifests {
-		if d.Platform == nil || !wanted(r.Platforms, d.Platform.OS, d.Platform.Architecture, d.Platform.Variant) {
+		if d.Platform == nil || !wanted(r.Platforms, *d.Platform) {
 			continue
+		}
+
+		if _, ok := digestHex(d.Digest); !ok {
+			return nil, fmt.Errorf("a manifest's digest is not sha256: %s", d.Digest)
 		}
 
 		child, err := manifest(d.Digest)
@@ -238,7 +241,7 @@ func (s *Syncer) tag(ctx context.Context, up *mirrormodel.Upstream, r *ocimodel.
 				return nil, err
 			}
 
-			if e.Status != 200 {
+			if e.Status != http.StatusOK {
 				return nil, fmt.Errorf("the upstream has no blob %s", d.Digest)
 			}
 
@@ -253,33 +256,14 @@ func (s *Syncer) tag(ctx context.Context, up *mirrormodel.Upstream, r *ocimodel.
 	return paths, nil
 }
 
-// read fetches a path through the mirror and reads it, a 404 an error.
-func (s *Syncer) read(ctx context.Context, up *mirrormodel.Upstream, p string) ([]byte, *mirrormodel.Entry, error) {
-	e, err := s.mirror.Get(ctx, up, p)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if e.Status != 200 {
-		return nil, nil, fmt.Errorf("the upstream has no %s", p)
-	}
-
-	body, err := s.mirror.Open(ctx, e)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	defer func() { _ = body.Close() }()
-
-	raw, err := io.ReadAll(io.LimitReader(body, 16<<20))
-
-	return raw, e, err
-}
+// readMax bounds a manifest or a tag list read whole.
+const readMax = 16 << 20
 
 // wanted reports whether a platform is one of a rule's, os/arch or os/arch/variant, every one for all.
-func wanted(platforms []string, os, arch, variant string) bool {
+func wanted(platforms []string, pl platform) bool {
+	bare := platform{OS: pl.OS, Architecture: pl.Architecture}.String()
 	for _, p := range platforms {
-		if p == AllPlatforms || p == os+"/"+arch || (variant != "" && p == os+"/"+arch+"/"+variant) {
+		if p == AllPlatforms || p == bare || p == pl.String() {
 			return true
 		}
 	}
@@ -293,16 +277,9 @@ func isGlob(tags string) bool { return strings.ContainsAny(tags, "*?[") }
 // compareVersions orders tags as versions: runs of digits by their number, the rest as text, 1.10 after 1.9.
 func compareVersions(a, b string) int {
 	pa, pb := splitVersion(a), splitVersion(b)
-	for i := 0; i < len(pa) && i < len(pb); i++ {
-		na, ea := strconv.Atoi(pa[i])
-		nb, eb := strconv.Atoi(pb[i])
-		switch {
-		case ea == nil && eb == nil && na != nb:
-			return na - nb
-		case ea != nil || eb != nil:
-			if c := strings.Compare(pa[i], pb[i]); c != 0 {
-				return c
-			}
+	for i := range min(len(pa), len(pb)) {
+		if c := compareRun(pa[i], pb[i]); c != 0 {
+			return c
 		}
 	}
 
@@ -310,13 +287,27 @@ func compareVersions(a, b string) int {
 	return len(pb) - len(pa)
 }
 
+// compareRun orders two runs of a tag: numbers of any length by their value, the longer one larger once leading
+// zeros are trimmed, anything else as text.
+func compareRun(a, b string) int {
+	if isDigit(a[0]) && isDigit(b[0]) {
+		a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
+
+		return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b))
+	}
+
+	return strings.Compare(a, b)
+}
+
+func isDigit(b byte) bool { return '0' <= b && b <= '9' }
+
 // splitVersion cuts a tag into runs of digits and runs of the rest.
 func splitVersion(s string) []string {
 	var out []string
 	for i := 0; i < len(s); {
 		j := i + 1
-		digit := unicode.IsDigit(rune(s[i]))
-		for j < len(s) && unicode.IsDigit(rune(s[j])) == digit {
+		digit := isDigit(s[i])
+		for j < len(s) && isDigit(s[j]) == digit {
 			j++
 		}
 

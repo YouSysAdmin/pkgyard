@@ -3,7 +3,7 @@ package apk
 import (
 	"archive/tar"
 	"bytes"
-	"compress/gzip"
+	"cmp"
 	"crypto"
 	"crypto/sha1" //nolint:gosec // abuild signs an index over the SHA1 of its compressed segment, the format's choice.
 	"fmt"
@@ -55,7 +55,7 @@ func (Format) Index(in pkgformat.IndexInput) ([]pkgformat.File, error) {
 			}
 
 			slices.SortFunc(list, func(a, b pkgformat.IndexPackage) int {
-				return strings.Compare(a.Name+"\x00"+a.Version, b.Name+"\x00"+b.Version)
+				return cmp.Or(strings.Compare(a.Name, b.Name), strings.Compare(a.Version, b.Version))
 			})
 
 			desc := fmt.Sprintf("%s %s %s/%s", in.Origin, in.Repo, in.Dist, comp)
@@ -75,7 +75,7 @@ func (Format) Index(in pkgformat.IndexInput) ([]pkgformat.File, error) {
 func apkindex(list []pkgformat.IndexPackage) []byte {
 	var b bytes.Buffer
 	for _, p := range list {
-		info := infoOf(p)
+		info := pkgformat.StringLists(p.Fields[FieldInfo])
 		checksum, _ := p.Fields[FieldChecksum].(string)
 		fmt.Fprintf(&b, "C:%s\nP:%s\nV:%s\nA:%s\nS:%d\n", checksum, p.Name, p.Version, p.Arch, p.Size)
 		for _, f := range indexFields {
@@ -141,34 +141,5 @@ func gzipTar(files []tarFile, end bool, now time.Time) ([]byte, error) {
 		return nil, err
 	}
 
-	var b bytes.Buffer
-	gz, err := gzip.NewWriterLevel(&b, gzip.BestCompression)
-	if err != nil {
-		return nil, err
-	}
-
-	if _, err := gz.Write(t.Bytes()); err != nil {
-		return nil, err
-	}
-
-	if err := gz.Close(); err != nil {
-		return nil, err
-	}
-
-	return b.Bytes(), nil
-}
-
-// infoOf reads .PKGINFO back out of the fields, a map of lists however it was carried.
-func infoOf(p pkgformat.IndexPackage) map[string][]string {
-	out := map[string][]string{}
-	switch m := p.Fields[FieldInfo].(type) {
-	case map[string][]string:
-		return m
-	case map[string]any:
-		for k, v := range m {
-			out[k] = pkgformat.Strings(v)
-		}
-	}
-
-	return out
+	return pkgformat.Gzip(t.Bytes())
 }

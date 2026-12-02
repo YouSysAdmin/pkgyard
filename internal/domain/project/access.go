@@ -4,7 +4,11 @@ import (
 	"context"
 	"strings"
 
+	"github.com/gofiber/fiber/v3"
+
 	"github.com/yousysadmin/pkgyard/internal/core/ids"
+	"github.com/yousysadmin/pkgyard/internal/core/response"
+	"github.com/yousysadmin/pkgyard/internal/core/validation"
 	"github.com/yousysadmin/pkgyard/internal/domain"
 	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	"github.com/yousysadmin/pkgyard/internal/models/permission"
@@ -35,6 +39,21 @@ func FindRole(ctx context.Context, st *store.Store, projectID, ref string) (*pro
 	}
 
 	return nil, nil
+}
+
+// LoadRole is the project's role ref names for a request that assigns it, a 400 on the role field for none.
+func LoadRole(c fiber.Ctx, st *store.Store, projectID, ref string) (*projectmodel.Role, error) {
+	r, err := FindRole(c.Context(), st, projectID, ref)
+	if err != nil {
+		return nil, response.Internal(c, err)
+	}
+
+	if r == nil {
+		return nil, response.BadRequestFields(c, "the project has no role "+ref,
+			[]validation.FieldError{{Field: "role", Rule: "role", Message: "not a role of the project"}})
+	}
+
+	return r, nil
 }
 
 // FindAccount is the person's account named by id or email, nil for none. A service account is never one.

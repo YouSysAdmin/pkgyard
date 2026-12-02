@@ -2,6 +2,8 @@ package servercli
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -68,8 +70,10 @@ command does not need one to run alongside it.`,
 				picked = append(picked, r)
 			}
 
-			for name := range wanted {
-				return fmt.Errorf("no repository %s", name)
+			if len(wanted) > 0 {
+				missing := slices.Sorted(maps.Keys(wanted))
+
+				return usage.Errorf("no repository %s", strings.Join(missing, ", "))
 			}
 
 			now := time.Now().UTC()

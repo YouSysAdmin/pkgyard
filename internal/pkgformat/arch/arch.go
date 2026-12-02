@@ -29,8 +29,8 @@ const (
 	FieldExt = "ext"
 )
 
-// maxInfo bounds .PKGINFO, maxFiles the paths kept, maxPath one path (Linux's PATH_MAX) and maxPathBytes them all,
-// so what a parse keeps is bounded whatever names the archive's headers carry.
+// maxInfo bounds .PKGINFO, maxFiles the paths a package may hold, maxPath one path (Linux's PATH_MAX) and
+// maxPathBytes them all, so what a parse keeps is bounded whatever names the archive's headers carry.
 const (
 	maxInfo      = 1 << 20
 	maxFiles     = 200000
@@ -85,15 +85,7 @@ func FileName(m *pkgformat.Meta) string {
 func (Format) Parse(r io.Reader) (*pkgformat.Meta, error) {
 	br := bufio.NewReader(r)
 	head, _ := br.Peek(6)
-	ext := ""
-	switch {
-	case strings.HasPrefix(string(head), "\x28\xb5\x2f\xfd"):
-		ext = ".zst"
-	case strings.HasPrefix(string(head), "\xfd7zXZ\x00"):
-		ext = ".xz"
-	case strings.HasPrefix(string(head), "\x1f\x8b"):
-		ext = ".gz"
-	}
+	ext := pkgformat.Compression(head)
 
 	dr, err := pkgformat.Decompress(br)
 	if err != nil {
@@ -120,14 +112,18 @@ func (Format) Parse(r io.Reader) (*pkgformat.Meta, error) {
 		name := strings.TrimPrefix(h.Name, "./")
 		switch {
 		case name == ".PKGINFO":
-			if info, err = readInfo(tr); err != nil {
+			if info, err = pkgformat.ReadKeyValues(Name, ".PKGINFO", tr, maxInfo); err != nil {
 				return nil, err
 			}
 		case name == ".MTREE":
 			mtree = true
 		case strings.HasPrefix(name, "."):
 			// .MTREE, .BUILDINFO, .INSTALL and the like are the package's own, not installed files.
-		case len(files) < maxFiles:
+		default:
+			if len(files) == maxFiles {
+				return nil, pkgformat.NotPackage(Name, "more than %d files", maxFiles)
+			}
+
 			if len(name) > maxPath {
 				return nil, pkgformat.NotPackage(Name, "a path longer than %d bytes", maxPath)
 			}
@@ -151,10 +147,10 @@ func (Format) Parse(r io.Reader) (*pkgformat.Meta, error) {
 	}
 
 	m := &pkgformat.Meta{
-		Name:    first(info, "pkgname"),
-		Version: first(info, "pkgver"),
-		Arch:    first(info, "arch"),
-		Summary: first(info, "pkgdesc"),
+		Name:    pkgformat.First(info, "pkgname"),
+		Version: pkgformat.First(info, "pkgver"),
+		Arch:    pkgformat.First(info, "arch"),
+		Summary: pkgformat.First(info, "pkgdesc"),
 		Fields:  map[string]any{FieldInfo: info, FieldFiles: files, FieldExt: ext},
 	}
 
@@ -174,42 +170,4 @@ func (Format) Parse(r io.Reader) (*pkgformat.Meta, error) {
 	}
 
 	return m, nil
-}
-
-// readInfo reads .PKGINFO: key = value lines, a key repeated for each of its values, # for comments.
-func readInfo(r io.Reader) (map[string][]string, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxInfo+1))
-	if err != nil {
-		return nil, pkgformat.NotPackage(Name, ".PKGINFO: %v", err)
-	}
-
-	if len(data) > maxInfo {
-		return nil, pkgformat.NotPackage(Name, ".PKGINFO larger than %d bytes", maxInfo)
-	}
-
-	out := map[string][]string{}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-
-		key = strings.TrimSpace(key)
-		out[key] = append(out[key], strings.TrimSpace(value))
-	}
-
-	return out, nil
-}
-
-func first(info map[string][]string, key string) string {
-	if v := info[key]; len(v) > 0 {
-		return v[0]
-	}
-
-	return ""
 }

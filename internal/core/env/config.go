@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -238,7 +237,7 @@ func Load(path string) (*Config, error) {
 
 	source := "defaults and environment"
 	if err := v.ReadInConfig(); err != nil {
-		if _, ok := errors.AsType[viper.ConfigFileNotFoundError](err); !ok && !os.IsNotExist(err) && !isMissingFile(err) {
+		if _, ok := errors.AsType[viper.ConfigFileNotFoundError](err); !ok && !isMissingFile(err) {
 			return nil, fmt.Errorf("read config: %w", err)
 		}
 

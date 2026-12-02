@@ -1,7 +1,7 @@
 package oci
 
 import (
-	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -35,9 +35,9 @@ func (h *Handler) getBlob(c fiber.Ctx, req Request) error {
 	c.Set(fiber.HeaderETag, `"`+req.Path.Ref+`"`)
 	c.Set(fiber.HeaderContentType, fiber.MIMEOctetStream)
 	c.Set(fiber.HeaderAcceptRanges, "bytes")
-	c.Set(fiber.HeaderCacheControl, cacheControl(req.Repo, true))
+	c.Set(fiber.HeaderCacheControl, response.CacheByDigest(req.Repo.Public()))
 	if c.Method() == fiber.MethodHead {
-		return head(c, size)
+		return response.Head(c, size)
 	}
 
 	offset, length, ranged, ok := mirror.ParseRange(c.Get(fiber.HeaderRange), size)
@@ -50,7 +50,7 @@ func (h *Handler) getBlob(c fiber.Ctx, req Request) error {
 	if ranged {
 		body, err := blob.OpenRange(c.Context(), h.Runtime.Blob, hex, offset, length)
 		if err != nil {
-			return response.Internal(c, err)
+			return blobLost(c, err)
 		}
 
 		c.Status(fiber.StatusPartialContent)
@@ -68,10 +68,20 @@ func (h *Handler) getBlob(c fiber.Ctx, req Request) error {
 
 	body, n, err := h.Runtime.Blob.Open(c.Context(), hex)
 	if err != nil {
-		return response.Internal(c, err)
+		return blobLost(c, err)
 	}
 
 	return c.SendStream(body, int(n))
+}
+
+// blobLost answers a blob the repository links whose bytes the store does not have as unknown, any other failure as
+// a 500.
+func blobLost(c fiber.Ctx, err error) error {
+	if errors.Is(err, blob.ErrNotFound) {
+		return Fail(c, fiber.StatusNotFound, "BLOB_UNKNOWN", "the blob's bytes are gone from the store")
+	}
+
+	return response.Internal(c, err)
 }
 
 // deleteBlob unlinks a blob from the repository, its bytes collected once nothing names them.
@@ -94,7 +104,7 @@ func (h *Handler) deleteBlob(c fiber.Ctx, req Request) error {
 		return Fail(c, fiber.StatusNotFound, "BLOB_UNKNOWN", "the repository has no such blob")
 	}
 
-	return c.SendStatus(fiber.StatusAccepted)
+	return response.Empty(c, fiber.StatusAccepted)
 }
 
 // upload answers the blob upload API: start one (a mount, or the whole blob at once with ?digest=), send a chunk,
@@ -174,7 +184,7 @@ func (h *Handler) startUpload(c fiber.Ctx, req Request) error {
 			return Fail(c, fiber.StatusBadRequest, "DIGEST_INVALID", "a digest is sha256:<hex>")
 		}
 
-		got, size, err := h.put(c, body(c))
+		got, size, err := h.put(c, response.Body(c))
 		if err != nil {
 			return err
 		}
@@ -213,7 +223,7 @@ func (h *Handler) appendChunk(c fiber.Ctx, req Request, u *ocimodel.Upload) erro
 		}
 	}
 
-	hash, size, err := h.put(c, body(c))
+	hash, size, err := h.put(c, response.Body(c))
 	if err != nil {
 		return err
 	}
@@ -301,16 +311,15 @@ func (h *Handler) linked(c fiber.Ctx, req Request, hex string, size int64) error
 	c.Set(fiber.HeaderLocation, prefix(req)+"/blobs/sha256:"+hex)
 	c.Set("Docker-Content-Digest", "sha256:"+hex)
 
-	return c.SendStatus(fiber.StatusCreated)
+	return response.Empty(c, fiber.StatusCreated)
 }
 
 func (h *Handler) uploadStatus(c fiber.Ctx, req Request, u *ocimodel.Upload, status int) error {
 	c.Set(fiber.HeaderLocation, prefix(req)+"/blobs/uploads/"+u.ID)
 	c.Set(fiber.HeaderRange, uploadRange(u))
 	c.Set("Docker-Upload-UUID", u.ID)
-	c.Set(fiber.HeaderContentLength, "0")
 
-	return c.SendStatus(status)
+	return response.Empty(c, status)
 }
 
 // uploadRange is the Range header of an upload, the bytes it has, 0-0 for none as the spec has it.
@@ -335,13 +344,4 @@ func (h *Handler) put(c fiber.Ctx, r io.Reader) (string, int64, error) {
 	}
 
 	return hash, size, nil
-}
-
-// body is the request body, the stream a large one arrives as or the bytes of a small one.
-func body(c fiber.Ctx) io.Reader {
-	if c.Request().IsBodyStream() {
-		return c.Request().BodyStream()
-	}
-
-	return bytes.NewReader(c.Body())
 }

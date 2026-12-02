@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 
@@ -31,14 +32,7 @@ func Get(name string) (pkgformat.Format, bool) {
 
 // Names lists the formats, sorted.
 func Names() []string {
-	out := make([]string, 0, len(all))
-	for n := range all {
-		out = append(out, n)
-	}
-
-	slices.Sort(out)
-
-	return out
+	return slices.Sorted(maps.Keys(all))
 }
 
 // Detect is the format a package file is of, and what it says, the one format whose parser takes it. open gives the

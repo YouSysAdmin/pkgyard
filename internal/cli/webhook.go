@@ -62,8 +62,8 @@ func newWebhookListCmd(f *remoteFlags) *cobra.Command {
 
 			rows := make([][]string, 0, len(hooks))
 			for _, w := range hooks {
-				rows = append(rows, []string{w.Name, w.URL, eventsText(w.Events), dash(w.Repo), onOff(w.Active),
-					dash(string(w.LastState))})
+				rows = append(rows, []string{w.Name, w.URL, eventsText(w.Events), cmp.Or(w.Repo, "-"), onOff(w.Active),
+					cmp.Or(string(w.LastState), "-")})
 			}
 
 			table(cmd.OutOrStdout(), []string{"NAME", "URL", "EVENTS", "REPO", "ACTIVE", "LAST"}, rows)
@@ -260,13 +260,13 @@ func printWebhook(w io.Writer, asJSON bool, info *webhookInfo) error {
 
 	rows := make([][]string, 0, len(info.Deliveries))
 	for _, d := range info.Deliveries {
-		status := dash("")
+		status := "-"
 		if d.ResponseStatus != 0 {
 			status = strconv.Itoa(d.ResponseStatus)
 		}
 
 		rows = append(rows, []string{d.CreatedAt.Local().Format("2006-01-02 15:04:05"), d.Event, string(d.State),
-			strconv.Itoa(d.Attempts), status, dash(d.LastError)})
+			strconv.Itoa(d.Attempts), status, cmp.Or(d.LastError, "-")})
 	}
 
 	_, _ = fmt.Fprintln(w)

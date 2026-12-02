@@ -2,7 +2,6 @@ package oci
 
 import (
 	"errors"
-	"io"
 	"net/url"
 	"strings"
 
@@ -11,7 +10,6 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	"github.com/yousysadmin/pkgyard/internal/domain/mirror"
 	mirrormodel "github.com/yousysadmin/pkgyard/internal/models/mirror"
-	repomodel "github.com/yousysadmin/pkgyard/internal/models/repo"
 )
 
 // dockerHub is the host of Docker Hub's registry, whose own images are named library/<name> in its API.
@@ -40,7 +38,7 @@ func (h *Handler) mirrored(c fiber.Ctx, req Request) error {
 			"as "+req.Path.Name+"/library/nginx")
 	}
 
-	public := req.Repo.Visibility == repomodel.Public
+	public := req.Repo.Public()
 	switch req.Path.Kind {
 	case KindManifest:
 		if _, isDigest := digestHex(req.Path.Ref); !isDigest && !tagName.MatchString(req.Path.Ref) {
@@ -83,17 +81,12 @@ func (h *Handler) mirrored(c fiber.Ctx, req Request) error {
 // and nothing is kept, and an entry of a digest the path names checked to be of that digest.
 func (h *Handler) fetch(c fiber.Ctx, req Request, path, unknown string) (*mirrormodel.Entry, error) {
 	e, err := h.Mirror.Get(c.Context(), req.Upstream, path)
-	if errors.Is(err, mirror.ErrUpstream) {
-		return nil, Fail(c, fiber.StatusBadGateway, "UNAVAILABLE", err.Error())
-	}
-
 	if err != nil {
-		return nil, response.Internal(c, err)
+		return nil, h.fetchFailed(c, err, unknown)
 	}
 
 	if e.Status != fiber.StatusOK {
-		return nil, Fail(c, fiber.StatusNotFound, unknown, "the upstream has no such "+strings.ToLower(
-			strings.TrimSuffix(unknown, "_UNKNOWN")))
+		return nil, h.fetchFailed(c, mirror.ErrNotListed, unknown)
 	}
 
 	if hex, ok := digestHex(req.Path.Ref); ok && e.BlobHash != hex {
@@ -104,23 +97,25 @@ func (h *Handler) fetch(c fiber.Ctx, req Request, path, unknown string) (*mirror
 	return e, nil
 }
 
+// fetchFailed answers a path the mirror could not read: a 404 of the unknown code for what the upstream does not
+// have, a 502 while it does not answer and nothing is kept.
+func (h *Handler) fetchFailed(c fiber.Ctx, err error, unknown string) error {
+	switch {
+	case errors.Is(err, mirror.ErrNotListed):
+		return Fail(c, fiber.StatusNotFound, unknown, "the upstream has no such "+strings.ToLower(
+			strings.TrimSuffix(unknown, "_UNKNOWN")))
+	case errors.Is(err, mirror.ErrUpstream):
+		return Fail(c, fiber.StatusBadGateway, "UNAVAILABLE", err.Error())
+	}
+
+	return response.Internal(c, err)
+}
+
 // mirroredTags answers the upstream's tag list of the image, named as the client named it.
 func (h *Handler) mirroredTags(c fiber.Ctx, req Request, image string) error {
-	e, err := h.fetch(c, req, "tags/"+image, "NAME_UNKNOWN")
+	_, raw, err := h.Mirror.Read(c.Context(), req.Upstream, "tags/"+image, readMax)
 	if err != nil {
-		return err
-	}
-
-	body, err := h.Mirror.Open(c.Context(), e)
-	if err != nil {
-		return response.Internal(c, err)
-	}
-
-	defer func() { _ = body.Close() }()
-
-	raw, err := io.ReadAll(io.LimitReader(body, 16<<20))
-	if err != nil {
-		return response.Internal(c, err)
+		return h.fetchFailed(c, err, "NAME_UNKNOWN")
 	}
 
 	var list struct {

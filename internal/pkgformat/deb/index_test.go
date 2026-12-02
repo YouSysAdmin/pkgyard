@@ -103,3 +103,13 @@ func TestWithoutFields(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// A package name starts with a letter or a digit, so it never escapes its directory.
+func TestValidName(t *testing.T) {
+	for name, want := range map[string]bool{"hello": true, "0ad": true, "g++": true, "libc6.1": true, "..": false,
+		".hidden": false, "-x": false, "+x": false, "a": false, "Hello": false, "a/b": false} {
+		if got := validName(name); got != want {
+			t.Errorf("validName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

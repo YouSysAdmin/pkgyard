@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -72,7 +73,7 @@ func newProjectListCmd(f *remoteFlags) *cobra.Command {
 					mark = "*"
 				}
 
-				rows = append(rows, []string{mark, p.Name, dash(p.Description)})
+				rows = append(rows, []string{mark, p.Name, cmp.Or(p.Description, "-")})
 			}
 
 			table(cmd.OutOrStdout(), []string{"", "NAME", "DESCRIPTION"}, rows)
@@ -249,6 +250,7 @@ func printProject(cmd *cobra.Command, asJSON bool, p *projectmodel.Project) erro
 		return printJSON(cmd.OutOrStdout(), p)
 	}
 
-	printLine(cmd.OutOrStdout(), "%s  %s\n", p.Name, dash(p.Description))
+	printLine(cmd.OutOrStdout(), "%s  %s\n", p.Name, cmp.Or(p.Description, "-"))
+
 	return nil
 }

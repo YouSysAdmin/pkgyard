@@ -11,6 +11,7 @@ import (
 	"io"
 	"slices"
 
+	"github.com/yousysadmin/pkgyard/internal/core/digest"
 	"github.com/yousysadmin/pkgyard/internal/pkgformat"
 )
 
@@ -32,18 +33,9 @@ const (
 // ContentDigest is the sha256 of the lead, the main header and the payload, what a signature leaves as it is.
 func (Format) ContentDigest(r io.Reader) (string, error) {
 	br := bufio.NewReader(r)
-	lead := make([]byte, 96)
-	if _, err := io.ReadFull(br, lead); err != nil || string(lead[:4]) != "\xed\xab\xee\xdb" {
-		return "", pkgformat.NotPackage(Name, "no rpm lead")
-	}
-
-	sig, err := readHeader(br)
+	lead, _, _, err := readSignature(br)
 	if err != nil {
-		return "", pkgformat.NotPackage(Name, "signature %v", err)
-	}
-
-	if _, err := br.Discard(int((8 - sig.size%8) % 8)); err != nil {
-		return "", pkgformat.NotPackage(Name, "signature padding cut short")
+		return "", err
 	}
 
 	h := sha256.New()
@@ -64,18 +56,9 @@ var signatureTags = []uint32{sigTagDSAHeader, sigTagRSAHeader, sigTagOpenPGP, si
 // the main header and the payload are copied as they are, the signature header is built again.
 func (Format) SignPackage(r io.Reader, w io.Writer, signer pkgformat.Signer) error {
 	br := bufio.NewReader(r)
-	lead := make([]byte, 96)
-	if _, err := io.ReadFull(br, lead); err != nil || string(lead[:4]) != "\xed\xab\xee\xdb" {
-		return pkgformat.NotPackage(Name, "no rpm lead")
-	}
-
-	sig, err := readHeader(br)
+	lead, sig, _, err := readSignature(br)
 	if err != nil {
-		return pkgformat.NotPackage(Name, "signature %v", err)
-	}
-
-	if _, err := br.Discard(int((8 - sig.size%8) % 8)); err != nil {
-		return pkgformat.NotPackage(Name, "signature padding cut short")
+		return err
 	}
 
 	main, err := readHeader(br)
@@ -90,8 +73,7 @@ func (Format) SignPackage(r io.Reader, w io.Writer, signer pkgformat.Signer) err
 
 	add := map[uint32]rawEntry{sigTagRSAHeader: {typ: typeBin, count: uint32(len(signature)), data: signature}}
 	if _, ok := sig.entries[sigTagSHA256]; !ok {
-		sum := sha256.Sum256(main.raw)
-		add[sigTagSHA256] = rawEntry{typ: typeString, count: 1, data: append([]byte(hex.EncodeToString(sum[:])), 0)}
+		add[sigTagSHA256] = rawEntry{typ: typeString, count: 1, data: append([]byte(digest.Hex(main.raw)), 0)}
 	}
 
 	rebuilt, err := rebuildSignature(sig, add)
@@ -245,14 +227,9 @@ func signed(sig *header) bool {
 
 // HeaderSignature is the header signature a package carries, nil for none.
 func HeaderSignature(r io.Reader) ([]byte, error) {
-	br := bufio.NewReader(r)
-	if _, err := br.Discard(96); err != nil {
-		return nil, pkgformat.NotPackage(Name, "no rpm lead")
-	}
-
-	sig, err := readHeader(br)
+	_, sig, _, err := readSignature(bufio.NewReader(r))
 	if err != nil {
-		return nil, pkgformat.NotPackage(Name, "signature %v", err)
+		return nil, err
 	}
 
 	e, ok := sig.entries[sigTagRSAHeader]

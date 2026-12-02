@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -98,9 +99,10 @@ func (*ociPolicy) Digest(path string) (string, bool) {
 // pulls, Docker Hub, is asked for a tag that often at most.
 func (*ociPolicy) DefaultTTL() time.Duration { return 10 * time.Minute }
 
-// Headers are the manifest's type and digest, and the ETag a tag is asked for again with.
+// Headers are the manifest's type and the ETag a tag is asked for again with. The digest is the registry
+// handler's, worked out of the bytes kept.
 func (*ociPolicy) Headers() []string {
-	return []string{"Content-Type", "Docker-Content-Digest", "ETag"}
+	return []string{"Content-Type", "ETag"}
 }
 
 // Request asks for each by the registry API's path, a manifest of any type the mirror serves.
@@ -193,8 +195,10 @@ func followRedirects(ctx context.Context, client *http.Client, req *http.Request
 			return nil, perr
 		}
 
-		for _, h := range []string{"Accept", "Accept-Encoding", "User-Agent"} {
-			next.Header.Set(h, req.Header.Get(h))
+		for _, h := range []string{"Accept", "Accept-Encoding", "User-Agent", "If-None-Match", "If-Modified-Since"} {
+			if v := req.Header.Get(h); v != "" {
+				next.Header.Set(h, v)
+			}
 		}
 
 		// The credential follows to the same host and scheme only, never down to plain http.
@@ -278,7 +282,6 @@ func (p *ociPolicy) fetchToken(ctx context.Context, client *http.Client, origin 
 	}
 
 	tok := cmp.Or(body.Token, body.AccessToken)
-
 	if tok == "" {
 		return ociToken{}, errors.New("the registry's realm answered no token")
 	}
@@ -303,6 +306,7 @@ func (p *ociPolicy) token(key string) string {
 	return t.value
 }
 
+// keep stores a token, dropping those expired, so the cache holds what is in use.
 func (p *ociPolicy) keep(key string, t ociToken) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -311,6 +315,8 @@ func (p *ociPolicy) keep(key string, t ociToken) {
 		p.tokens = map[string]ociToken{}
 	}
 
+	now := time.Now()
+	maps.DeleteFunc(p.tokens, func(_ string, t ociToken) bool { return now.After(t.expires) })
 	p.tokens[key] = t
 }
 

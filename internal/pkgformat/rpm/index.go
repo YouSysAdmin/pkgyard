@@ -1,11 +1,7 @@
 package rpm
 
 import (
-	"bytes"
 	"cmp"
-	"compress/gzip"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"encoding/xml"
@@ -14,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/yousysadmin/pkgyard/internal/core/digest"
 	"github.com/yousysadmin/pkgyard/internal/pkgformat"
 )
 
@@ -94,6 +91,7 @@ func (Format) Index(in pkgformat.IndexInput) ([]pkgformat.File, error) {
 		arches = append(arches, archNoarch)
 		slices.Sort(arches)
 	}
+
 	slices.SortFunc(entries, func(a, b indexed) int {
 		return cmp.Or(cmp.Compare(a.pkg.Name, b.pkg.Name), cmp.Compare(a.pkg.Version, b.pkg.Version),
 			cmp.Compare(a.pkg.Arch, b.pkg.Arch))
@@ -140,17 +138,17 @@ func repodata(in pkgformat.IndexInput, dir string, list []indexed) ([]pkgformat.
 			return nil, err
 		}
 
-		gz, err := gzipped(plain)
+		gz, err := pkgformat.Gzip(plain)
 		if err != nil {
 			return nil, err
 		}
 
-		sum := hexSHA256(gz)
+		sum := digest.Hex(gz)
 		href := "repodata/" + sum + "-" + d.kind + ".xml.gz"
 		files = append(files, pkgformat.File{Path: dir + href, Data: gz})
 		md.Data = append(md.Data, repomdData{
 			Type: d.kind, Checksum: checksum{Type: "sha256", Value: sum},
-			OpenChecksum: checksum{Type: "sha256", Value: hexSHA256(plain)},
+			OpenChecksum: checksum{Type: "sha256", Value: digest.Hex(plain)},
 			Location:     location{Href: href}, Timestamp: stamp, Size: int64(len(gz)), OpenSize: int64(len(plain)),
 		})
 	}
@@ -330,29 +328,4 @@ func marshal(v any) ([]byte, error) {
 	}
 
 	return append([]byte(xml.Header), append(data, '\n')...), nil
-}
-
-// gzipped compresses without a name or a time, so the same document compresses to the same bytes.
-func gzipped(data []byte) ([]byte, error) {
-	var b bytes.Buffer
-	w, err := gzip.NewWriterLevel(&b, gzip.BestCompression)
-	if err != nil {
-		return nil, err
-	}
-
-	if _, err := w.Write(data); err != nil {
-		return nil, err
-	}
-
-	if err := w.Close(); err != nil {
-		return nil, err
-	}
-
-	return b.Bytes(), nil
-}
-
-func hexSHA256(data []byte) string {
-	s := sha256.Sum256(data)
-
-	return hex.EncodeToString(s[:])
 }

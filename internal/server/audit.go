@@ -72,7 +72,7 @@ func auditLog(rt *env.Runtime) fiber.Handler {
 		resp := jsonObject(c.Response().Body())
 		e.Outcome, e.Error = outcome(e.Status, resp)
 		if known {
-			e.Summary = summarize(c.Context(), rt, described, name, e.Detail, resp)
+			e.Summary = summarize(described, name, e.Detail, resp)
 		} else {
 			e.Summary = c.Method() + " " + c.Path()
 		}
@@ -218,10 +218,10 @@ func maskList(list []any) {
 	}
 }
 
+// isSecretField reports a field whose value is masked in the trail. params may carry a secret, the row keeps them
+// with the secret ones masked.
 func isSecretField(name string) bool {
 	n := strings.ToLower(name)
-	// params may carry a secret, the row keeps
-	// them with the secret ones masked.
 	for _, s := range []string{"password", "secret", "token", "value", "key", "code", "params"} {
 		if strings.Contains(n, s) {
 			return true

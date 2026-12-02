@@ -236,7 +236,7 @@ func (h *Handler) tarball(c fiber.Ctx, req Request, name, file string) error {
 		}
 
 		c.Set(fiber.HeaderContentType, fiber.MIMEOctetStream)
-		c.Set(fiber.HeaderCacheControl, cacheControl(req.Repo, true))
+		c.Set(fiber.HeaderCacheControl, response.CacheControl(req.Repo.Public(), true))
 		c.Set(fiber.HeaderETag, `"`+p.BlobHash+`"`)
 
 		return c.SendStream(body, int(n))
@@ -287,7 +287,7 @@ func (h *Handler) tarball(c fiber.Ctx, req Request, name, file string) error {
 		return url, nil
 	}
 
-	return h.Mirror.ServeFrom(c, up, "tarball/"+path, req.Repo.Visibility == repomodel.Public, target)
+	return h.Mirror.ServeFrom(c, up, "tarball/"+path, req.Repo.Public(), target)
 }
 
 // answer writes a document with an ETag of its bytes, a 304 to a client holding them.
@@ -295,14 +295,14 @@ func answer(c fiber.Ctx, r *repomodel.Repo, doc []byte, ctype string) error {
 	sum := sha256.Sum256(doc)
 	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
 	c.Set(fiber.HeaderETag, etag)
-	c.Set(fiber.HeaderCacheControl, cacheControl(r, false))
+	c.Set(fiber.HeaderCacheControl, response.CacheControl(r.Public(), false))
 	c.Set(fiber.HeaderContentType, ctype)
 	if strings.Contains(c.Get(fiber.HeaderIfNoneMatch), etag) {
 		return c.SendStatus(fiber.StatusNotModified)
 	}
 
 	if c.Method() == fiber.MethodHead {
-		return c.SendStatus(fiber.StatusOK)
+		return response.Head(c, int64(len(doc)))
 	}
 
 	return c.Send(doc)
@@ -314,20 +314,6 @@ func contentType(abbreviated bool) string {
 	}
 
 	return fiber.MIMEApplicationJSON
-}
-
-// cacheControl lets shared caches keep a public repository's tarballs a day, a document is asked for every time.
-func cacheControl(r *repomodel.Repo, immutable bool) string {
-	scope := "private"
-	if r.Visibility == repomodel.Public {
-		scope = "public"
-	}
-
-	if immutable {
-		return scope + ", max-age=86400"
-	}
-
-	return scope + ", no-cache"
 }
 
 // notFound is npm's 404, a JSON error it prints.

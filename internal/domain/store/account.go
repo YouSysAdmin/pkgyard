@@ -78,7 +78,6 @@ type ProjectStore interface {
 // PasskeyStore holds the passkeys accounts sign in with as a second factor, and the spent WebAuthn challenges.
 type PasskeyStore interface {
 	ListForUser(ctx context.Context, userID string) ([]*passkeymodel.Passkey, error)
-	Put(ctx context.Context, p *passkeymodel.Passkey) error
 	Add(ctx context.Context, p *passkeymodel.Passkey, limit int, recovery []string) (bool, error)
 	RecordUse(ctx context.Context, id, credential string, at time.Time) error
 	Rename(ctx context.Context, userID, id, name string) (bool, error)
@@ -90,7 +89,6 @@ type PasskeyStore interface {
 // which the auth middleware asks per request.
 type SessionStore interface {
 	Put(ctx context.Context, s *sessmodel.Session) error
-	Get(ctx context.Context, id string) (*sessmodel.Session, error)
 	Live(ctx context.Context, id, userID string, now time.Time) (bool, error)
 	Touch(ctx context.Context, id string, now time.Time, agent, ip string) error
 	Revoke(ctx context.Context, userID, id string) (bool, error)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"path"
 	"regexp"
@@ -231,6 +230,10 @@ func (t *targetRun) apt(ctx context.Context, dist, component, arch string) ([]st
 				continue
 			}
 
+			if !sha256Hex.MatchString(hash) {
+				return nil, nil, fmt.Errorf("%sInRelease names %q as the SHA256 of %s", base, hash, stem+ext)
+			}
+
 			file := base + stem + ext
 			if byHash {
 				file = base + path.Dir(stem) + "/by-hash/SHA256/" + hash
@@ -253,6 +256,9 @@ func (t *targetRun) apt(ctx context.Context, dist, component, arch string) ([]st
 
 	return paths, []string{base}, nil
 }
+
+// sha256Hex is a SHA256 as a Release lists it.
+var sha256Hex = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 // repomdData is a data element of repomd.xml: its type and where it is.
 var repomdData = regexp.MustCompile(`(?s)<data type="([^"]+)">.*?<location href="([^"]+)"`)
@@ -300,23 +306,7 @@ func (t *targetRun) index(ctx context.Context, p string) ([]byte, error) {
 		return body, nil
 	}
 
-	e, err := t.r.mirror.Fetch(ctx, t.up, p)
-	if err != nil {
-		return nil, err
-	}
-
-	if e.Status != http.StatusOK {
-		return nil, fmt.Errorf("the upstream has no %s", p)
-	}
-
-	rc, err := t.r.mirror.Open(ctx, e)
-	if err != nil {
-		return nil, err
-	}
-
-	defer func() { _ = rc.Close() }()
-
-	body, err := io.ReadAll(io.LimitReader(rc, 64<<20))
+	_, body, err := t.r.mirror.read(ctx, t.r.mirror.Fetch, t.up, p, 64<<20)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +321,7 @@ func (t *targetRun) index(ctx context.Context, p string) ([]byte, error) {
 func (t *targetRun) fresh(ctx context.Context, force bool, paths ...string) ([]string, error) {
 	var out []string
 	for _, p := range paths {
-		get := t.r.mirror.Get
+		var get getter = t.r.mirror.Get
 		if force {
 			get = t.r.mirror.Fetch
 		}

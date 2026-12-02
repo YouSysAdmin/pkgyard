@@ -117,8 +117,8 @@ func newRepoListCmd(f *remoteFlags) *cobra.Command {
 
 			rows := make([][]string, 0, len(repos))
 			for _, r := range repos {
-				rows = append(rows, []string{r.Project, r.Name, string(r.Type), dash(strings.Join(r.Formats, ",")), string(r.Visibility),
-					strconv.Itoa(r.PackageCount), text.Bytes(r.Size), dash(r.Description)})
+				rows = append(rows, []string{r.Project, r.Name, string(r.Type), cmp.Or(strings.Join(r.Formats, ","), "-"), string(r.Visibility),
+					strconv.Itoa(r.PackageCount), text.Bytes(r.Size), cmp.Or(r.Description, "-")})
 			}
 
 			table(cmd.OutOrStdout(), []string{"PROJECT", "NAME", "TYPE", "FORMATS", "VISIBILITY", "PACKAGES", "SIZE", "DESCRIPTION"}, rows)
@@ -190,16 +190,20 @@ func printRepo(w io.Writer, asJSON bool, info *repoInfo) error {
 		if u.Username != "" {
 			printLine(w, "signs in to it as %s\n", u.Username)
 		}
+
 		if len(u.Private) > 0 {
 			printLine(w, "never asks it for %s\n", strings.Join(u.Private, ", "))
 		}
+
 		if len(u.Keys) > 0 {
 			printLine(w, "the upstream signs with %s\n", strings.Join(u.Keys, ", "))
 		}
+
 		if u.Resign {
 			printLine(w, "its indexes signed again with %s, %s\n", r.SigningKey, r.SigningKeyFingerprint)
 		}
 	}
+
 	if r.Description != "" {
 		printLine(w, "%s\n", r.Description)
 	}
@@ -212,7 +216,7 @@ func printRepo(w io.Writer, asJSON bool, info *repoInfo) error {
 
 	rows := make([][]string, 0, len(info.Dists))
 	for _, d := range info.Dists {
-		rows = append(rows, []string{d.Format, dash(d.Dist), dash(d.Component), d.Arch, strconv.Itoa(d.Packages)})
+		rows = append(rows, []string{d.Format, cmp.Or(d.Dist, "-"), cmp.Or(d.Component, "-"), d.Arch, strconv.Itoa(d.Packages)})
 	}
 
 	_, _ = fmt.Fprintln(w)
@@ -224,7 +228,7 @@ func printRepo(w io.Writer, asJSON bool, info *repoInfo) error {
 			state = fmt.Sprintf("failed %d times: %s", p.Attempts, p.LastError)
 		}
 
-		printLine(w, "%s %s: %s\n", p.Format, dash(p.Dist), state)
+		printLine(w, "%s %s: %s\n", p.Format, cmp.Or(p.Dist, "-"), state)
 	}
 
 	return nil
@@ -287,12 +291,15 @@ func newRepoCreateCmd(f *remoteFlags) *cobra.Command {
 			if cmd.Flags().Changed("protect") {
 				body["protected_tags"] = usage.SplitList(protect)
 			}
+
 			if err := upstreamKey(body, keyFile, keyURL); err != nil {
 				return err
 			}
+
 			if resign {
 				body["resign"] = true
 			}
+
 			if passwordStdin {
 				if body["upstream_password"], err = readSecretLine(cmd); err != nil {
 					return err

@@ -41,7 +41,12 @@ func TestPasskeyListHidesTheCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	must(t, st.Passkey.Put(ctx, &passkeymodel.Passkey{ID: ids.New(), UserID: u.ID, CredentialID: "Y3JlZC1yYXc", Name: "Laptop", Credential: stored, CreatedAt: time.Now()}))
+	pk := &passkeymodel.Passkey{
+		ID: ids.New(), UserID: u.ID, CredentialID: "Y3JlZC1yYXc", Name: "Laptop", Credential: stored, CreatedAt: time.Now(),
+	}
+	if added, err := st.Passkey.Add(ctx, pk, 10, nil); err != nil || !added {
+		t.Fatalf("add passkey: %v %v", added, err)
+	}
 
 	code, out := a.call("GET", "/app/api/auth/passkeys", tok, nil)
 	if code != 200 {

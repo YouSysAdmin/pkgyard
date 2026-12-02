@@ -88,43 +88,33 @@ func (h *Handler) Serve(c fiber.Ctx) error {
 
 	// Past the refused credentials an address may send, nothing that takes one is answered, whatever the type.
 	writing := c.Method() != fiber.MethodGet && c.Method() != fiber.MethodHead
-	if (writing || r.Visibility != repomodel.Public) && h.overLimit(c) {
+	if (writing || !r.Public()) && h.overLimit(c) {
 		return response.Coded(c, fiber.StatusTooManyRequests, "too many refused tokens from this address, try again in a minute")
 	}
 
 	// An npm repository is a registry at its root, written to as well, publish and dist-tags, each checked by the
 	// npm handler.
 	if r.Type == repomodel.NPM && h.NPM != nil {
-		if !writing && r.Visibility != repomodel.Public {
-			allowed, err := h.reads(c, r)
-			if err != nil {
-				return response.Internal(c, err)
-			}
-
-			if !allowed {
-				return h.refuse(c)
+		if !writing {
+			if err := h.gateRead(c, r); err != nil {
+				return err
 			}
 		}
 
 		return h.NPM.Handle(c, npm.Request{Repo: r, Path: p, Base: repo.URL(c, h.Runtime.Config, r),
-			Access: func(need domain.Need) (*domain.RequestContext, bool, error) { return h.access(c, r, need) }})
+			Access: h.accessFor(c, r)})
 	}
 
 	// A pypi repository is an index at its root, written to by twine upload, which the pypi handler checks.
 	if r.Type == repomodel.PyPI && h.PyPI != nil {
-		if !writing && r.Visibility != repomodel.Public {
-			allowed, err := h.reads(c, r)
-			if err != nil {
-				return response.Internal(c, err)
-			}
-
-			if !allowed {
-				return h.refuse(c)
+		if !writing {
+			if err := h.gateRead(c, r); err != nil {
+				return err
 			}
 		}
 
 		return h.PyPI.Handle(c, pypi.Request{Repo: r, Path: p, Base: repo.URL(c, h.Runtime.Config, r),
-			Access: func(need domain.Need) (*domain.RequestContext, bool, error) { return h.access(c, r, need) }})
+			Access: h.accessFor(c, r)})
 	}
 
 	// A gem repository is a source at its root: a mirror of its upstream, or a private one gem push writes to.
@@ -136,15 +126,8 @@ func (h *Handler) Serve(c fiber.Ctx) error {
 		return response.Coded(c, fiber.StatusMethodNotAllowed, "a repository is read here, packages are uploaded through the API")
 	}
 
-	if r.Visibility != repomodel.Public {
-		allowed, err := h.reads(c, r)
-		if err != nil {
-			return response.Internal(c, err)
-		}
-
-		if !allowed {
-			return h.refuse(c)
-		}
+	if err := h.gateRead(c, r); err != nil {
+		return err
 	}
 
 	// A system repository mirroring an OS repository serves its one format from the upstream, nothing else of it.
@@ -171,10 +154,10 @@ func (h *Handler) Serve(c fiber.Ctx) error {
 				return response.Internal(c, err)
 			}
 
-			return h.Mirror.Resign(c, up, rest, r.Visibility == repomodel.Public, signer, r.Name)
+			return h.Mirror.Resign(c, up, rest, r.Public(), signer, r.Name)
 		}
 
-		return h.Mirror.Serve(c, up, rest, r.Visibility == repomodel.Public)
+		return h.Mirror.Serve(c, up, rest, r.Public())
 	}
 
 	if dir {
@@ -193,7 +176,6 @@ func (h *Handler) Serve(c fiber.Ctx) error {
 	return h.file(c, r, p)
 }
 
-// mirrored answers a path of a repository that mirrors its upstream, a 404 without one.
 // gemSource answers a gem repository: through the mirror when it has an upstream, read alone, or as the private source
 // its gems are pushed to, the gem handler checking a push or a yank.
 func (h *Handler) gemSource(c fiber.Ctx, r *repomodel.Repo, p string, writing bool) error {
@@ -207,14 +189,9 @@ func (h *Handler) gemSource(c fiber.Ctx, r *repomodel.Repo, p string, writing bo
 			"private gems are pushed to a gem repository without one")
 	}
 
-	if !writing && r.Visibility != repomodel.Public {
-		allowed, err := h.reads(c, r)
-		if err != nil {
-			return response.Internal(c, err)
-		}
-
-		if !allowed {
-			return h.refuse(c)
+	if !writing {
+		if err := h.gateRead(c, r); err != nil {
+			return err
 		}
 	}
 
@@ -223,7 +200,7 @@ func (h *Handler) gemSource(c fiber.Ctx, r *repomodel.Repo, p string, writing bo
 			return response.NotFound(c, "not found")
 		}
 
-		return h.Mirror.Serve(c, up, p, r.Visibility == repomodel.Public)
+		return h.Mirror.Serve(c, up, p, r.Public())
 	}
 
 	if h.Gem == nil {
@@ -231,7 +208,7 @@ func (h *Handler) gemSource(c fiber.Ctx, r *repomodel.Repo, p string, writing bo
 	}
 
 	return h.Gem.Handle(c, gem.Request{Repo: r, Path: p,
-		Access: func(need domain.Need) (*domain.RequestContext, bool, error) { return h.access(c, r, need) }})
+		Access: h.accessFor(c, r)})
 }
 
 // The names the repository's public key is served at, beside its files: OpenPGP armored and binary, and the RSA
@@ -278,7 +255,7 @@ func (h *Handler) file(c fiber.Ctx, r *repomodel.Repo, full string) error {
 		}
 
 		// A package at a path never changes, a client may keep it.
-		return h.blob(c, pkg.BlobHash, pkg.Size, pkg.CreatedAt, cacheControl(r, true))
+		return h.blob(c, pkg.BlobHash, pkg.Size, pkg.CreatedAt, response.CacheControl(r.Public(), true))
 	}
 
 	idx, err := h.Runtime.Store.Publish.File(c.Context(), r.ID, name, p)
@@ -288,7 +265,7 @@ func (h *Handler) file(c fiber.Ctx, r *repomodel.Repo, full string) error {
 
 	if idx != nil {
 		// An index changes with every publish, a client asks again each time, a 304 when it has not.
-		return h.blob(c, idx.BlobHash, idx.Size, idx.PublishedAt, cacheControl(r, false))
+		return h.blob(c, idx.BlobHash, idx.Size, idx.PublishedAt, response.CacheControl(r.Public(), false))
 	}
 
 	return h.notFound(c, r, full)
@@ -348,9 +325,7 @@ func (h *Handler) blob(c fiber.Ctx, hash string, size int64, modified time.Time,
 	}
 
 	if c.Method() == fiber.MethodHead {
-		c.Set(fiber.HeaderContentLength, fmt.Sprint(size))
-
-		return c.SendStatus(fiber.StatusOK)
+		return response.Head(c, size)
 	}
 
 	body, n, err := h.Runtime.Blob.Open(c.Context(), hash)
@@ -374,18 +349,13 @@ func (h *Handler) detachedSig(c fiber.Ctx, r *repomodel.Repo, format pkgformat.F
 		return err != nil, err
 	}
 
-	pkg, err := h.Runtime.Store.Package.Get(c.Context(), ref.ID)
-	if err != nil || pkg == nil {
-		return true, response.Internal(c, err)
-	}
-
-	encoded, _ := pkg.Fields[pkgformat.FieldDetachedSig].(string)
+	encoded, _ := ref.Fields[pkgformat.FieldDetachedSig].(string)
 	sig, err := base64.StdEncoding.DecodeString(encoded)
 	if encoded == "" || err != nil {
 		return false, nil
 	}
 
-	c.Set(fiber.HeaderCacheControl, cacheControl(r, true))
+	c.Set(fiber.HeaderCacheControl, response.CacheControl(r.Public(), true))
 	c.Set(fiber.HeaderContentType, "application/pgp-signature")
 
 	return true, c.Send(sig)
@@ -398,7 +368,7 @@ func (h *Handler) key(c fiber.Ctx, r *repomodel.Repo, name string) error {
 		return response.Internal(c, fmt.Errorf("repository %s has no key: %w", r.ID, err))
 	}
 
-	c.Set(fiber.HeaderCacheControl, cacheControl(r, false))
+	c.Set(fiber.HeaderCacheControl, response.CacheControl(r.Public(), false))
 	if name == KeyRSA || strings.HasSuffix(name, ".rsa.pub") {
 		if name != KeyRSA && name != pgp.RSAKeyName(k.Fingerprint) {
 			return response.NotFound(c, "not found")
@@ -435,6 +405,29 @@ func (h *Handler) key(c fiber.Ctx, r *repomodel.Repo, name string) error {
 	return c.Send(data)
 }
 
+// gateRead refuses a read of a private repository by a caller it is not for, nil when the read may go on.
+func (h *Handler) gateRead(c fiber.Ctx, r *repomodel.Repo) error {
+	if r.Public() {
+		return nil
+	}
+
+	allowed, err := h.reads(c, r)
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	if !allowed {
+		return h.refuse(c)
+	}
+
+	return nil
+}
+
+// accessFor is the check a handler makes of the request's caller against r.
+func (h *Handler) accessFor(c fiber.Ctx, r *repomodel.Repo) func(domain.Need) (*domain.RequestContext, bool, error) {
+	return func(need domain.Need) (*domain.RequestContext, bool, error) { return h.access(c, r, need) }
+}
+
 // reads reports whether the request's credential reads the repository: an account or a service account with
 // repos:read in its project.
 func (h *Handler) reads(c fiber.Ctx, r *repomodel.Repo) (bool, error) {
@@ -468,7 +461,7 @@ func (h *Handler) access(c fiber.Ctx, r *repomodel.Repo, need domain.Need) (*dom
 	}
 
 	if rc.IsService() && rc.Service.ProjectID != r.ProjectID {
-		return nil, false, nil
+		return rc, false, nil
 	}
 
 	// An access token reads its project's repositories, or the one it is limited to, with write uploads and with
@@ -482,7 +475,7 @@ func (h *Handler) access(c fiber.Ctx, r *repomodel.Repo, need domain.Need) (*dom
 
 	ok, err := project.ContextFor(ctx, h.Runtime.Store, rc, r.ProjectID)
 	if err != nil || !ok {
-		return nil, false, err
+		return rc, false, err
 	}
 
 	switch need {
@@ -511,21 +504,6 @@ func (h *Handler) refused(c fiber.Ctx, refusal string) {
 	if refusal != "" && refusal != domain.NoCredential && h.Failures != nil {
 		h.Failures.Add(c.IP())
 	}
-}
-
-// cacheControl lets a shared cache keep a public repository's files and no shared cache a private one's. A package
-// never changes at its path and is kept a day, an index or a key is asked for again every time.
-func cacheControl(r *repomodel.Repo, immutable bool) string {
-	scope := "private"
-	if r.Visibility == repomodel.Public {
-		scope = "public"
-	}
-
-	if immutable {
-		return scope + ", max-age=86400"
-	}
-
-	return scope + ", no-cache"
 }
 
 // cleanPath is the path inside a repository, refused when it is empty or names a parent, a dot or an empty segment.

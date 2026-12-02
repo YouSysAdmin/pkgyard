@@ -100,3 +100,27 @@ func TestKeyringRSA(t *testing.T) {
 		t.Error("a signature of another digest was taken")
 	}
 }
+
+func TestKeyringOfSeveralArmoredBlocks(t *testing.T) {
+	var armored []string
+	var want []string
+	for _, name := range []string{"first", "second"} {
+		k, err := Generate(name, name+"@example.com", Ed25519)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		a, _ := k.PublicArmored()
+		armored = append(armored, a)
+		want = append(want, k.Fingerprint())
+	}
+
+	ring, err := ParseKeyring([]byte(strings.Join(armored, "\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := ring.Fingerprints(); len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Errorf("Fingerprints = %v, want %v", got, want)
+	}
+}

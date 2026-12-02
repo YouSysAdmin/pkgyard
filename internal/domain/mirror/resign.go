@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"path"
 	"strings"
-	"sync"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -29,8 +28,8 @@ var ResignFormats = []string{"apt", "rpm", "arch", "apk"}
 // ErrNotVerified is an upstream's index whose signature is not by the keys the mirror trusts for it.
 var ErrNotVerified = errors.New("the upstream's index is not signed by the keys the mirror trusts")
 
-// keyringCache keeps the upstreams' keyrings parsed, by their armored text.
-var keyringCache sync.Map
+// keyrings keeps the upstreams' keyrings parsed, by the digest of their armored text.
+var keyrings = newLRU[*pgp.Keyring](64)
 
 // keyringOf parses the keys an upstream signs with, once.
 func keyringOf(up *mirrormodel.Upstream) (*pgp.Keyring, error) {
@@ -38,18 +37,9 @@ func keyringOf(up *mirrormodel.Upstream) (*pgp.Keyring, error) {
 		return nil, errors.New("the mirror has no key of the upstream to check its indexes with")
 	}
 
-	if ring, ok := keyringCache.Load(up.Key); ok {
-		return ring.(*pgp.Keyring), nil
-	}
-
-	ring, err := pgp.ParseKeyring([]byte(up.Key))
-	if err != nil {
-		return nil, err
-	}
-
-	keyringCache.Store(up.Key, ring)
-
-	return ring, nil
+	return keyrings.do(fmt.Sprintf("%x", sha256.Sum256([]byte(up.Key))), func() (*pgp.Keyring, error) {
+		return pgp.ParseKeyring([]byte(up.Key))
+	})
 }
 
 // KeyFingerprints are the fingerprints of the keys an upstream signs with, none when it has no key.
@@ -102,7 +92,7 @@ var archDBSuffixes = []string{".db", ".files", ".db.tar.gz", ".files.tar.gz", ".
 // resignOf says what a path asked of a mirror signing again is and the upstream's path of it: a pacman database
 // asked by the repository's own name is the upstream's database.
 func resignOf(up *mirrormodel.Upstream, p, name string) (resignKind, string) {
-	if !up.Resign || !osPath.MatchString(p) {
+	if !up.Resign || !(osPolicy{up.Format}).Allowed(p) {
 		return notResigned, ""
 	}
 
@@ -202,50 +192,11 @@ func (m *Mirror) FetchKey(ctx context.Context, up *mirrormodel.Upstream, rawURL 
 	return io.ReadAll(io.LimitReader(resp.Body, keyMax))
 }
 
-// lru keeps the last few results by key, made once.
-type lru struct {
-	sync.Mutex
-	size  int
-	order []string
-	items map[string][]byte
-}
-
-func newLRU(size int) *lru { return &lru{size: size, items: map[string][]byte{}} }
-
-// do answers what build made for key, once.
-func (l *lru) do(key string, build func() ([]byte, error)) ([]byte, error) {
-	l.Lock()
-	out, ok := l.items[key]
-	l.Unlock()
-	if ok {
-		return out, nil
-	}
-
-	out, err := build()
-	if err != nil {
-		return nil, err
-	}
-
-	l.Lock()
-	if _, seen := l.items[key]; !seen {
-		l.order = append(l.order, key)
-		if len(l.order) > l.size {
-			delete(l.items, l.order[0])
-			l.order = l.order[1:]
-		}
-	}
-
-	l.items[key] = out
-	l.Unlock()
-
-	return out, nil
-}
-
 // signed keeps what was signed again, databases apart as they are larger, by the keys that checked it, the key that
 // signed it and the upstream's files, so a busy index is not signed per request.
 var (
-	signed    = newLRU(256)
-	databases = newLRU(8)
+	signed    = newLRU[[]byte](256)
+	databases = newLRU[[]byte](8)
 )
 
 // Resign answers a path a mirror signing again answers itself, the upstream's index checked against the keys it
@@ -281,7 +232,7 @@ func (m *Mirror) Resign(c fiber.Ctx, up *mirrormodel.Upstream, p string, public 
 	}
 
 	c.Set(fiber.HeaderContentType, ctype)
-	c.Set(fiber.HeaderCacheControl, cacheControl(public, false))
+	c.Set(fiber.HeaderCacheControl, response.CacheControl(public, false))
 
 	return c.Send(body)
 }
@@ -301,7 +252,7 @@ func (m *Mirror) resigned(ctx context.Context, up *mirrormodel.Upstream, kind re
 
 	switch kind {
 	case aptInRelease:
-		e, body, err := m.read(ctx, up, upstream, releaseMax)
+		e, body, err := m.Read(ctx, up, upstream, releaseMax)
 		if err != nil {
 			return nil, err
 		}
@@ -320,12 +271,12 @@ func (m *Mirror) resigned(ctx context.Context, up *mirrormodel.Upstream, kind re
 			data = strings.TrimSuffix(upstream, ".asc")
 		}
 
-		index, indexBody, err := m.read(ctx, up, data, releaseMax)
+		index, indexBody, err := m.Read(ctx, up, data, releaseMax)
 		if err != nil {
 			return nil, err
 		}
 
-		sig, sigBody, err := m.read(ctx, up, upstream, releaseMax)
+		sig, sigBody, err := m.Read(ctx, up, upstream, releaseMax)
 		if err != nil {
 			return nil, err
 		}
@@ -363,7 +314,7 @@ func (m *Mirror) resigned(ctx context.Context, up *mirrormodel.Upstream, kind re
 			return nil, ErrNotListed
 		}
 
-		sig, sigBody, err := m.read(ctx, up, upstream, keyMax)
+		sig, sigBody, err := m.Read(ctx, up, upstream, keyMax)
 		if err != nil {
 			return nil, err
 		}
@@ -388,7 +339,7 @@ func (m *Mirror) resigned(ctx context.Context, up *mirrormodel.Upstream, kind re
 			return out, err
 		})
 	case apkIndex:
-		e, body, err := m.read(ctx, up, upstream, apkIndexMax)
+		e, body, err := m.Read(ctx, up, upstream, apkIndexMax)
 		if err != nil {
 			return nil, err
 		}
@@ -417,12 +368,12 @@ const (
 func (m *Mirror) archDatabase(ctx context.Context, up *mirrormodel.Upstream, ring *pgp.Keyring, checked,
 	db string,
 ) ([]byte, error) {
-	e, body, err := m.read(ctx, up, db, archDBMax)
+	e, body, err := m.Read(ctx, up, db, archDBMax)
 	if err != nil {
 		return nil, err
 	}
 
-	sig, sigBody, err := m.read(ctx, up, db+".sig", keyMax)
+	sig, sigBody, err := m.Read(ctx, up, db+".sig", keyMax)
 	if err != nil {
 		return nil, err
 	}
@@ -446,27 +397,6 @@ func (m *Mirror) withBlob(ctx context.Context, e *mirrormodel.Entry, read func(i
 	defer func() { _ = rc.Close() }()
 
 	return read(rc)
-}
-
-// read gets a path through the cache and reads it whole up to max, ErrNotListed when the upstream has no such file.
-func (m *Mirror) read(ctx context.Context, up *mirrormodel.Upstream, p string, max int64) (*mirrormodel.Entry,
-	[]byte, error,
-) {
-	e, err := m.Get(ctx, up, p)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	if e.Status != http.StatusOK {
-		return nil, nil, ErrNotListed
-	}
-
-	body := readEntry(ctx, m.rt, e, max)
-	if body == nil {
-		return nil, nil, fmt.Errorf("%w: %s is lost from the store", ErrUpstream, p)
-	}
-
-	return e, body, nil
 }
 
 // CheckRelease checks an apt InRelease a refresh fetched against the keys the upstream signs with, for a mirror

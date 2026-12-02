@@ -142,7 +142,8 @@ func (m *Mirror) ServeFrom(c fiber.Ctx, up *mirrormodel.Upstream, path string, p
 var ErrUpstream = errors.New("the upstream did not answer")
 
 // Get is what a path is: the cached entry while fresh, else the upstream's answer, else the stale entry while the
-// upstream fails. An upstream's 404 is an entry too, of that status. The path is the policy's, not checked here.
+// upstream fails. An upstream's 404 is an entry too, of that status. A path the policy does not allow is
+// ErrNotListed.
 func (m *Mirror) Get(ctx context.Context, up *mirrormodel.Upstream, path string) (*mirrormodel.Entry, error) {
 	return m.GetFrom(ctx, up, path, nil)
 }
@@ -154,6 +155,10 @@ func (m *Mirror) GetFrom(ctx context.Context, up *mirrormodel.Upstream, path str
 	policy, ok := PolicyOf(up.Format)
 	if !ok {
 		return nil, fmt.Errorf("%s is not mirrored", up.Format)
+	}
+
+	if !policy.Allowed(path) {
+		return nil, ErrNotListed
 	}
 
 	now := time.Now().UTC()
@@ -169,7 +174,7 @@ func (m *Mirror) GetFrom(ctx context.Context, up *mirrormodel.Upstream, path str
 		return cached, nil
 	}
 
-	fresh, result, err := m.refresh(up, policy, path, cached, target)
+	fresh, result, err := m.refresh(ctx, up, policy, path, cached, target)
 	if errors.Is(err, ErrNotListed) {
 		return nil, err
 	}
@@ -201,12 +206,16 @@ func (m *Mirror) Fetch(ctx context.Context, up *mirrormodel.Upstream, path strin
 		return nil, fmt.Errorf("%s is not mirrored", up.Format)
 	}
 
+	if !policy.Allowed(path) {
+		return nil, ErrNotListed
+	}
+
 	cached, err := m.rt.Store.Mirror.Entry(ctx, up.RepoID, up.Format, path)
 	if err != nil {
 		return nil, err
 	}
 
-	fresh, result, err := m.refresh(up, policy, path, cached, nil)
+	fresh, result, err := m.refresh(ctx, up, policy, path, cached, nil)
 	if err != nil {
 		Requests.Add("error")
 
@@ -216,6 +225,37 @@ func (m *Mirror) Fetch(ctx context.Context, up *mirrormodel.Upstream, path strin
 	Requests.Add(result)
 
 	return fresh, nil
+}
+
+// Read gets a path through the cache and reads it whole up to max, ErrNotListed when the upstream has no such file.
+func (m *Mirror) Read(ctx context.Context, up *mirrormodel.Upstream, p string, max int64) (*mirrormodel.Entry,
+	[]byte, error,
+) {
+	return m.read(ctx, m.Get, up, p, max)
+}
+
+// getter is Get or Fetch.
+type getter func(ctx context.Context, up *mirrormodel.Upstream, path string) (*mirrormodel.Entry, error)
+
+// read is Read through get.
+func (m *Mirror) read(ctx context.Context, get getter, up *mirrormodel.Upstream, p string, max int64) (
+	*mirrormodel.Entry, []byte, error,
+) {
+	e, err := get(ctx, up, p)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if e.Status != http.StatusOK {
+		return nil, nil, fmt.Errorf("%w: %s", ErrNotListed, p)
+	}
+
+	body, err := readEntry(ctx, m.rt, e, max)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %s is lost from the store: %w", ErrUpstream, p, err)
+	}
+
+	return e, body, nil
 }
 
 // Forward sends a request the upstream answers afresh each time, search and audit, never cached, through the
@@ -257,23 +297,37 @@ func (m *Mirror) Open(ctx context.Context, e *mirrormodel.Entry) (io.ReadCloser,
 	return rc, err
 }
 
+// errFetchAborted is what the clients waiting for a fetch get when it ended without an answer.
+var errFetchAborted = errors.New("the fetch ended without an answer")
+
 // refresh asks the upstream for path once, however many clients ask at the same time. It answers the entry stored
-// and whether it was fetched (miss) or confirmed (revalidated).
-func (m *Mirror) refresh(up *mirrormodel.Upstream, policy Policy, path string, cached *mirrormodel.Entry,
-	target Target,
+// and whether it was fetched (miss) or confirmed (revalidated). A client waiting for another's fetch stops waiting
+// when ctx ends, the entry it gets is shared and never changed.
+func (m *Mirror) refresh(ctx context.Context, up *mirrormodel.Upstream, policy Policy, path string,
+	cached *mirrormodel.Entry, target Target,
 ) (*mirrormodel.Entry, string, error) {
 	key := up.RepoID + "\x00" + up.Format + "\x00" + path
 	m.mu.Lock()
 	if f, ok := m.fetches[key]; ok {
 		m.mu.Unlock()
-		<-f.done
-
-		return f.entry, "hit", f.err
+		select {
+		case <-f.done:
+			return f.entry, "hit", f.err
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		}
 	}
 
-	f := &fetch{done: make(chan struct{})}
+	f := &fetch{done: make(chan struct{}), err: errFetchAborted}
 	m.fetches[key] = f
 	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.fetches, key)
+		m.mu.Unlock()
+		close(f.done)
+	}()
 
 	// The request outlives the client that started it: the others wait for it.
 	// A file kept for good may be large, a layer of an image, and has the download's time, the rest the upstream's.
@@ -282,18 +336,13 @@ func (m *Mirror) refresh(up *mirrormodel.Upstream, policy Policy, path string, c
 		limit = d
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	fetchCtx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 
-	var result string
-	f.entry, result, f.err = m.get(ctx, up, policy, path, cached, target)
+	entry, result, err := m.get(fetchCtx, up, policy, path, cached, target)
+	f.entry, f.err = entry, err
 
-	m.mu.Lock()
-	delete(m.fetches, key)
-	m.mu.Unlock()
-	close(f.done)
-
-	return f.entry, result, f.err
+	return entry, result, err
 }
 
 // get asks the upstream for path, conditionally when a copy is cached, and stores what it answers.
@@ -468,7 +517,12 @@ func (m *Mirror) Answer(c fiber.Ctx, e *mirrormodel.Entry, public bool) error {
 		return response.NotFound(c, "not found")
 	}
 
+	// A header the caller set wins over the upstream's, a digest worked out of the bytes served among them.
 	for k, v := range e.Headers {
+		if !strings.EqualFold(k, fiber.HeaderContentType) && len(c.Response().Header.Peek(k)) > 0 {
+			continue
+		}
+
 		c.Set(k, v)
 	}
 
@@ -479,7 +533,7 @@ func (m *Mirror) Answer(c fiber.Ctx, e *mirrormodel.Entry, public bool) error {
 	}
 
 	c.Set(fiber.HeaderAcceptRanges, "bytes")
-	c.Set(fiber.HeaderCacheControl, cacheControl(public, e.Immutable))
+	c.Set(fiber.HeaderCacheControl, response.CacheControl(public, e.Immutable))
 
 	if etag := e.Headers["ETag"]; etag != "" && strings.Contains(c.Get(fiber.HeaderIfNoneMatch), etag) {
 		return c.SendStatus(fiber.StatusNotModified)
@@ -493,11 +547,7 @@ func (m *Mirror) Answer(c fiber.Ctx, e *mirrormodel.Entry, public bool) error {
 	}
 
 	if c.Method() == fiber.MethodHead {
-		c.Status(fiber.StatusOK)
-		c.Response().SkipBody = true
-		c.Response().Header.SetContentLength(int(e.Size))
-
-		return nil
+		return response.Head(c, e.Size)
 	}
 
 	if !ranged {
@@ -548,11 +598,13 @@ func inertType(ctype string) bool {
 	return false
 }
 
-// lost answers an entry whose blob is gone: it is dropped, so the next request fetches it again.
+// lost answers an entry whose blob is gone: it is dropped, so the next request fetches it again. The entry may be
+// shared by the clients of one fetch, a copy is changed.
 func (m *Mirror) lost(c fiber.Ctx, e *mirrormodel.Entry, err error) error {
 	if errors.Is(err, blob.ErrNotFound) {
-		e.ExpiresAt, e.Immutable = time.Time{}, false
-		_ = m.rt.Store.Mirror.PutEntry(c.Context(), e)
+		gone := *e
+		gone.ExpiresAt, gone.Immutable = time.Time{}, false
+		_ = m.rt.Store.Mirror.PutEntry(c.Context(), &gone)
 
 		return response.Coded(c, fiber.StatusServiceUnavailable, "the cached file is gone, ask again")
 	}
@@ -578,7 +630,7 @@ func (m *Mirror) presigned(c fiber.Ctx, e *mirrormodel.Entry) string {
 
 // touch records the read, outside the request: a slow write never holds a client.
 func (m *Mirror) touch(e *mirrormodel.Entry, now time.Time) {
-	if now.Sub(e.LastAccessAt) < time.Hour {
+	if now.Sub(e.LastAccessAt) < touchEvery {
 		return
 	}
 
@@ -633,19 +685,4 @@ func ParseRange(header string, size int64) (offset, length int64, ranged, ok boo
 	}
 
 	return 0, size, false, true
-}
-
-// cacheControl lets shared caches keep a public repository's files. One that never changes is kept a day, one that
-// changes is asked for again every time, the mirror answering 304 when it has not.
-func cacheControl(public, immutable bool) string {
-	scope := "private"
-	if public {
-		scope = "public"
-	}
-
-	if immutable {
-		return scope + ", max-age=86400"
-	}
-
-	return scope + ", no-cache"
 }

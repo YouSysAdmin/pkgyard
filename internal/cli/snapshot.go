@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"net/url"
 	"strconv"
 	"time"
@@ -104,7 +105,7 @@ to roll the dist back.`
 			rows := make([][]string, 0, len(snaps))
 			for _, s := range snaps {
 				rows = append(rows, []string{s.Format, s.Dist, s.Source, strconv.Itoa(s.Packages), s.CreatedAt.Local().Format("2006-01-02 15:04"),
-					dash(s.CreatedBy)})
+					cmp.Or(s.CreatedBy, "-")})
 			}
 
 			table(cmd.OutOrStdout(), []string{"FORMAT", "SNAPSHOT", "OF", "PACKAGES", "MADE", "BY"}, rows)

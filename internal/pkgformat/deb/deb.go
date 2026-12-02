@@ -186,9 +186,14 @@ func metaOf(control string) (*pkgformat.Meta, error) {
 	return m, nil
 }
 
-// validName is a Debian package name: lowercase letters, digits and + - ., two characters or more.
+// validName is a Debian package name: lowercase letters, digits and + - ., two characters or more, starting with a
+// letter or a digit, so a name never makes a path of its own such as "..".
 func validName(s string) bool {
 	if len(s) < 2 || len(s) > 128 {
+		return false
+	}
+
+	if c := s[0]; (c < 'a' || c > 'z') && (c < '0' || c > '9') {
 		return false
 	}
 

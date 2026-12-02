@@ -3,7 +3,6 @@ package server
 import (
 	"cmp"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -117,9 +116,9 @@ func (g gated) admin(method, path string, h fiber.Handler) {
 	g.add(method, path, "admin", requireAdmin, h)
 }
 
-// open registers h behind a session alone, with before running ahead of it.
-func (g gated) open(method, path string, h fiber.Handler, before ...fiber.Handler) {
-	g.add(method, path, "session", append(slices.Clone(before), h)...)
+// open registers h behind a session alone.
+func (g gated) open(method, path string, h fiber.Handler) {
+	g.add(method, path, "session", h)
 }
 
 // perUser limits a route per signed-in account, max calls a minute, answering 429 past it. It sits after

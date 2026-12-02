@@ -2,6 +2,7 @@ package publish
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/yousysadmin/pkgyard/internal/core/blob"
@@ -44,6 +45,20 @@ func CollectGarbage(ctx context.Context, rt *env.Runtime, cutoff time.Time) (int
 
 		for _, b := range batch {
 			if named[b.Hash] {
+				continue
+			}
+
+			// A Put of the same bytes since the listing refreshed the blob, its row may not be written yet.
+			info, err := rt.Blob.Stat(ctx, b.Hash)
+			if errors.Is(err, blob.ErrNotFound) {
+				continue
+			}
+
+			if err != nil {
+				return err
+			}
+
+			if info.ModTime.After(cutoff) {
 				continue
 			}
 

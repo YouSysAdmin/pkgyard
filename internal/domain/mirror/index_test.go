@@ -44,3 +44,23 @@ func TestKindOf(t *testing.T) {
 		}
 	}
 }
+
+func TestByHashOf(t *testing.T) {
+	for _, tc := range []struct {
+		path, root, sub string
+		ok              bool
+	}{
+		{"dists/trixie/main/binary-amd64/by-hash/SHA256/e474", "dists/trixie/", "main/binary-amd64", true},
+		{"debian/dists/trixie/main/i18n/by-hash/SHA512/aa", "debian/dists/trixie/", "main/i18n", true},
+		{"dists/by-hash/SHA256/e474", "", "", false},
+		{"x/dists/by-hash/SHA256/e474", "", "", false},
+		{"dists/trixie/by-hash/SHA256/e474", "", "", false},
+		{"pool/by-hash/SHA256/e474", "", "", false},
+		{"dists/trixie/main/by-hash/SHA256", "", "", false},
+	} {
+		root, sub, _, _, ok := byHashOf(tc.path)
+		if ok != tc.ok || root != tc.root || sub != tc.sub {
+			t.Errorf("byHashOf(%s) = %q %q %v, want %q %q %v", tc.path, root, sub, ok, tc.root, tc.sub, tc.ok)
+		}
+	}
+}

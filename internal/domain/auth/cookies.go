@@ -87,10 +87,12 @@ func (h *Handler) cleared(name, path, sameSite string) *fiber.Cookie {
 // stepCookie holds the state of a sign-in or ceremony step between two requests: sent to the auth routes alone and
 // never from another site.
 func (h *Handler) stepCookie(name, value string, expires time.Time) *fiber.Cookie {
-	return h.cookie(name, value, cookiePath(h.Runtime.Config, "/app/api/auth"), fiber.CookieSameSiteStrictMode, expires)
+	path := cookiePath(h.Runtime.Config, env.ConsolePath+"/api/auth")
+
+	return h.cookie(name, value, path, fiber.CookieSameSiteStrictMode, expires)
 }
 
 // stepCleared removes a cookie stepCookie set.
 func (h *Handler) stepCleared(name string) *fiber.Cookie {
-	return h.cleared(name, cookiePath(h.Runtime.Config, "/app/api/auth"), fiber.CookieSameSiteStrictMode)
+	return h.cleared(name, cookiePath(h.Runtime.Config, env.ConsolePath+"/api/auth"), fiber.CookieSameSiteStrictMode)
 }

@@ -42,11 +42,6 @@ func (s *Store) Put(ctx context.Context, sess *sessmodel.Session) error {
 	return err
 }
 
-// Get fetches one, (nil, nil) when missing.
-func (s *Store) Get(ctx context.Context, id string) (*sessmodel.Session, error) {
-	return database.One(s.QueryRow(ctx, sessionSelect+` WHERE id = ?`, id), scanSession)
-}
-
 // Live reports whether the session exists for the user, is not revoked and has not expired.
 func (s *Store) Live(ctx context.Context, id, userID string, now time.Time) (bool, error) {
 	return database.Value[bool](s.QueryRow(ctx, `
@@ -57,15 +52,21 @@ func (s *Store) Live(ctx context.Context, id, userID string, now time.Time) (boo
 		)`, id, userID, now))
 }
 
-// Touch records activity. A session made for a client that had not called yet, a CLI token minted in the console,
-// takes the agent and address of its first request, so it is named for the machine using it.
+// touchEvery is how often a busy session's last use is written.
+const touchEvery = time.Minute
+
+// Touch records activity, at most once per touchEvery. A session made for a client that had not called yet, a CLI
+// token minted in the console, takes the agent and address of its first request, so it is named for the machine
+// using it.
 func (s *Store) Touch(ctx context.Context, id string, now time.Time, agent, ip string) error {
 	_, err := s.Exec(ctx, `
 		UPDATE sessions SET
 			last_seen_at = ?,
 			user_agent = CASE WHEN user_agent = ? THEN ? ELSE user_agent END,
 			ip = CASE WHEN user_agent = ? THEN ? ELSE ip END
-		WHERE id = ?`, now, sessmodel.UnusedAgent, agent, sessmodel.UnusedAgent, ip, id)
+		WHERE id = ?
+			AND (last_seen_at < ? OR user_agent = ?)`,
+		now, sessmodel.UnusedAgent, agent, sessmodel.UnusedAgent, ip, id, now.Add(-touchEvery), sessmodel.UnusedAgent)
 
 	return err
 }

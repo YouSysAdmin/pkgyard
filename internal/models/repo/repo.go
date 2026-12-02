@@ -99,3 +99,6 @@ type Package struct {
 	UploadedBy  string         `json:"uploaded_by,omitempty"`
 	CreatedAt   time.Time      `json:"created_at"`
 }
+
+// Public reports whether anyone may read the repository.
+func (r *Repo) Public() bool { return r.Visibility == Public }

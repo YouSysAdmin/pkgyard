@@ -31,10 +31,12 @@ type WebhookStore interface {
 	// Enqueue stores deliveries to be tried at once.
 	Enqueue(ctx context.Context, deliveries []*webhookmodel.Delivery) error
 
-	// Claim takes up to limit pending deliveries due by now that no server holds, holding them for lease.
+	// Claim takes up to limit pending deliveries due by now that no server holds, holding them for lease. Each claim
+	// counts as a try, so the bound on tries holds even when Finish is never recorded.
 	Claim(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]*webhookmodel.Delivery, error)
 
-	// Finish records a try: its outcome, the next try when it stays pending, and frees the delivery.
+	// Finish records a try: its outcome, the next try when it stays pending, and frees the delivery. A delivery
+	// whose lease was taken over by another claim is left as it is.
 	Finish(ctx context.Context, d *webhookmodel.Delivery) error
 
 	// Deliveries lists a webhook's newest deliveries, without their payloads.

@@ -244,27 +244,5 @@ func digestHex(d string) (string, bool) {
 	return strings.TrimPrefix(d, "sha256:"), true
 }
 
-// head answers a HEAD with the length of what a GET would send, and no body.
-func head(c fiber.Ctx, size int64) error {
-	c.Status(fiber.StatusOK)
-	c.Response().SkipBody = true
-	c.Response().Header.SetContentLength(int(size))
-
-	return nil
-}
-
 // prefix is where the name's paths are.
 func prefix(req Request) string { return "/v2/" + req.Path.Name }
-
-func cacheControl(r *repomodel.Repo, immutable bool) string {
-	scope := "private"
-	if r.Visibility == repomodel.Public {
-		scope = "public"
-	}
-
-	if immutable {
-		return scope + ", max-age=31536000, immutable"
-	}
-
-	return scope + ", no-cache"
-}

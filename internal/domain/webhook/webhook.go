@@ -4,6 +4,8 @@
 package webhook
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -22,6 +24,7 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/core/ids"
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	"github.com/yousysadmin/pkgyard/internal/core/safehttp"
+	"github.com/yousysadmin/pkgyard/internal/core/text"
 	webhookmodel "github.com/yousysadmin/pkgyard/internal/models/webhook"
 )
 
@@ -133,25 +136,26 @@ func (d *Dispatcher) Run(ctx context.Context) {
 
 // Once claims the due deliveries and tries each, answering how many it tried.
 func (d *Dispatcher) Once(ctx context.Context) (int, error) {
-	lease := d.rt.Config.Webhooks.Timeout + 30*time.Second
-	claims, err := d.rt.Store.Webhook.Claim(ctx, time.Now().UTC(), lease, batch)
+	claims, err := d.rt.Store.Webhook.Claim(ctx, time.Now().UTC(), lease(d.rt.Config.Webhooks.Timeout), batch)
 	if err != nil {
 		return 0, err
 	}
 
+	// A try that was made is recorded even when the server is stopping.
+	record := context.WithoutCancel(ctx)
+
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, parallel)
 	for _, del := range claims {
-		wg.Add(1)
 		sem <- struct{}{}
-		go func() {
-			defer func() { <-sem; wg.Done() }()
+		wg.Go(func() {
+			defer func() { <-sem }()
 
 			d.try(ctx, del)
-			if err := d.rt.Store.Webhook.Finish(ctx, del); err != nil {
+			if err := d.rt.Store.Webhook.Finish(record, del); err != nil {
 				d.rt.Log.Warn("webhook delivery not recorded", "delivery", del.ID, "err", err)
 			}
-		}()
+		})
 	}
 
 	wg.Wait()
@@ -159,10 +163,24 @@ func (d *Dispatcher) Once(ctx context.Context) (int, error) {
 	return len(claims), nil
 }
 
-// try posts one delivery and writes its outcome into it: delivered, pending with the next try, or failed.
+// lease is how long a batch is held: every round of parallel tries at the longest a try takes, and a margin.
+func lease(timeout time.Duration) time.Duration {
+	rounds := (batch + parallel - 1) / parallel
+
+	return timeout*time.Duration(rounds) + 30*time.Second
+}
+
+// try posts one delivery and writes its outcome into it: delivered, pending with the next try, or failed. The claim
+// has counted the try already, one claimed past the bound, whose outcome was never recorded, fails unposted.
 func (d *Dispatcher) try(ctx context.Context, del *webhookmodel.Delivery) {
-	del.Attempts++
 	now := time.Now().UTC()
+	if del.Attempts > webhookmodel.MaxAttempts {
+		del.State, del.FinishedAt = webhookmodel.Failed, &now
+		del.LastError = cmp.Or(del.LastError, "no try was recorded")
+
+		return
+	}
+
 	status, err := d.post(ctx, del)
 	del.ResponseStatus, del.DurationMS = status, int(time.Since(now).Milliseconds())
 	del.LastError = ""
@@ -172,7 +190,7 @@ func (d *Dispatcher) try(ctx context.Context, del *webhookmodel.Delivery) {
 		return
 	}
 
-	del.LastError = truncate(err.Error(), 500)
+	del.LastError = errorText(err)
 	if del.Attempts >= webhookmodel.MaxAttempts || errors.Is(err, errGone) {
 		del.State, del.FinishedAt = webhookmodel.Failed, &now
 
@@ -201,7 +219,7 @@ func (d *Dispatcher) post(ctx context.Context, del *webhookmodel.Delivery) (int,
 		return 0, fmt.Errorf("the secret does not open: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.URL, strings.NewReader(string(del.Payload)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.URL, bytes.NewReader(del.Payload))
 	if err != nil {
 		return 0, err
 	}
@@ -278,8 +296,12 @@ func (d *Dispatcher) enqueue(e eventbus.Event) {
 // Queue makes a delivery of an event for each webhook and wakes the worker.
 func (d *Dispatcher) Queue(ctx context.Context, e eventbus.Event, hooks ...*webhookmodel.Webhook) error {
 	p, err := d.rt.Store.Project.Get(ctx, e.ProjectID)
-	if err != nil || p == nil {
+	if err != nil {
 		return fmt.Errorf("the event's project: %w", err)
+	}
+
+	if p == nil {
+		return fmt.Errorf("the event's project %s is gone", e.ProjectID)
 	}
 
 	payload := Payload{ID: ids.New(), Event: e.Type, At: e.At, Project: Ref{ID: p.ID, Name: p.Name}, Data: e.Payload}
@@ -332,12 +354,11 @@ func (d *Dispatcher) Again(ctx context.Context, old *webhookmodel.Delivery) (*we
 
 func isWebhookEvent(t string) bool { return slices.Contains(webhookmodel.Events, t) }
 
-func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
-	}
+// errorText is a failed try's error as stored: valid UTF-8 without NUL, which Postgres text refuses, and bounded.
+func errorText(err error) string {
+	s := strings.ReplaceAll(strings.ToValidUTF8(err.Error(), "\uFFFD"), "\x00", "")
 
-	return s[:n]
+	return text.Cut(s, 500)
 }
 
 // ErrPrivate is a connection refused because the address is not public and webhooks.allow_private is off.

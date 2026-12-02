@@ -145,7 +145,7 @@ var descFields = []struct{ section, key string }{
 
 // desc is a package's database entry: %SECTION% then its values a line each, sections apart by a blank line.
 func desc(p pkgformat.IndexPackage) []byte {
-	info := infoOf(p)
+	info := pkgformat.StringLists(p.Fields[FieldInfo])
 	var b strings.Builder
 	section := func(name string, values ...string) {
 		var kept []string
@@ -190,19 +190,4 @@ func fileList(p pkgformat.IndexPackage) []byte {
 	}
 
 	return []byte("%FILES%\n" + strings.Join(files, "\n") + "\n")
-}
-
-// infoOf reads .PKGINFO back out of the fields, a map of lists however it was carried.
-func infoOf(p pkgformat.IndexPackage) map[string][]string {
-	out := map[string][]string{}
-	switch m := p.Fields[FieldInfo].(type) {
-	case map[string][]string:
-		return m
-	case map[string]any:
-		for k, v := range m {
-			out[k] = pkgformat.Strings(v)
-		}
-	}
-
-	return out
 }

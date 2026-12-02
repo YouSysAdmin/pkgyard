@@ -18,13 +18,16 @@ type Page struct {
 }
 
 // From reads limit and offset from the query string.
-func From(c fiber.Ctx) Page {
+func From(c fiber.Ctx) Page { return Within(c, MaxLimit) }
+
+// Within reads limit and offset from the query string, the limit no more than ceiling.
+func Within(c fiber.Ctx, ceiling int) Page {
 	limit := fiber.Query[int](c, "limit", DefaultLimit)
 	if limit < 1 {
 		limit = DefaultLimit
 	}
 
-	limit = min(limit, MaxLimit)
+	limit = min(limit, ceiling)
 	offset := max(fiber.Query[int](c, "offset", 0), 0)
 
 	return Page{Limit: limit, Offset: offset}

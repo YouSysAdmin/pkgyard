@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"slices"
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
@@ -19,7 +18,6 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	"github.com/yousysadmin/pkgyard/internal/domain"
 	"github.com/yousysadmin/pkgyard/internal/domain/mirror"
-	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	mirrormodel "github.com/yousysadmin/pkgyard/internal/models/mirror"
 	repomodel "github.com/yousysadmin/pkgyard/internal/models/repo"
 )
@@ -86,20 +84,11 @@ func (h *Handler) names(c fiber.Ctx, req Request) error {
 		return c.Redirect().Status(fiber.StatusMovedPermanently).To(req.Base + "simple/")
 	}
 
-	held, _, err := h.Runtime.Store.Package.List(c.Context(), store.PackageFilter{RepoID: req.Repo.ID, Format: Format},
-		100000, 0)
+	names, err := h.Runtime.Store.Package.Names(c.Context(), req.Repo.ID, Format, nil)
 	if err != nil {
 		return response.Internal(c, err)
 	}
 
-	var names []string
-	for _, p := range held {
-		if !slices.Contains(names, p.Name) {
-			names = append(names, p.Name)
-		}
-	}
-
-	slices.Sort(names)
 	body, err := renderNames(names, wantsJSON(c))
 	if err != nil {
 		return response.Internal(c, err)
@@ -290,12 +279,12 @@ func (h *Handler) file(c fiber.Ctx, req Request, rest string) error {
 		return "", mirror.ErrNotListed
 	}
 
-	return h.Mirror.ServeFrom(c, up, "files/"+name+"/"+filename, req.Repo.Visibility == repomodel.Public, target)
+	return h.Mirror.ServeFrom(c, up, "files/"+name+"/"+filename, req.Repo.Public(), target)
 }
 
 // served answers a file held, or its core metadata.
 func (h *Handler) served(c fiber.Ctx, req Request, p *repomodel.Package, metadata bool) error {
-	c.Set(fiber.HeaderCacheControl, cacheControl(req.Repo, true))
+	c.Set(fiber.HeaderCacheControl, response.CacheControl(req.Repo.Public(), true))
 	if metadata {
 		meta, _ := p.Fields[FieldMetadata].(string)
 		if meta == "" {
@@ -323,7 +312,7 @@ func answer(c fiber.Ctx, r *repomodel.Repo, body []byte, asJSON bool) error {
 	sum := sha256.Sum256(body)
 	etag := `"` + hex.EncodeToString(sum[:16]) + `"`
 	c.Set(fiber.HeaderETag, etag)
-	c.Set(fiber.HeaderCacheControl, cacheControl(r, false))
+	c.Set(fiber.HeaderCacheControl, response.CacheControl(r.Public(), false))
 	c.Set(fiber.HeaderVary, fiber.HeaderAccept)
 	if asJSON {
 		c.Set(fiber.HeaderContentType, mirror.PyPIJSON)
@@ -336,24 +325,10 @@ func answer(c fiber.Ctx, r *repomodel.Repo, body []byte, asJSON bool) error {
 	}
 
 	if c.Method() == fiber.MethodHead {
-		return c.SendStatus(fiber.StatusOK)
+		return response.Head(c, int64(len(body)))
 	}
 
 	return c.Send(body)
-}
-
-// cacheControl lets shared caches keep a public index's files a day, a page is asked for every time.
-func cacheControl(r *repomodel.Repo, immutable bool) string {
-	scope := "private"
-	if r.Visibility == repomodel.Public {
-		scope = "public"
-	}
-
-	if immutable {
-		return scope + ", max-age=86400"
-	}
-
-	return scope + ", no-cache"
 }
 
 // text answers in plain text, also the status line's reason, which twine prints.

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -46,7 +47,7 @@ func ExitCode(err error) int {
 // and with --debug the request the server refused and its status.
 func Message(root *cobra.Command, err error) string {
 	msg := err.Error()
-	if errors.Is(err, apiclient.ErrUnauthorized) {
+	if errors.Is(err, apiclient.ErrUnauthorized) && !strings.Contains(msg, "pkgyard login") {
 		msg += ", sign in with pkgyard login"
 	}
 

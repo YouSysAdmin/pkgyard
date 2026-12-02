@@ -175,3 +175,47 @@ func TestS3PutSendsTheLength(t *testing.T) {
 		t.Errorf("Content-Length sent = %q", lengths)
 	}
 }
+
+// An endpoint with a path keeps it, and a 503 SlowDown is tried again with the whole body.
+func TestS3EndpointPathAndRetry(t *testing.T) {
+	var paths []string
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if r.Method != http.MethodPut {
+			return
+		}
+
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		if len(bodies) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, "<Error><Code>SlowDown</Code></Error>")
+		}
+	}))
+	defer srv.Close()
+
+	s, err := NewS3(t.Context(), S3Config{Bucket: "b", Endpoint: srv.URL + "/storage/", AccessKeyID: "k", SecretAccessKey: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hash, _, err := s.Put(t.Context(), strings.NewReader("hello"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Join(bodies, " ") != "hello hello" {
+		t.Errorf("bodies sent = %q", bodies)
+	}
+
+	want := "/storage/b/" + shard(hash)
+	if paths[0] != "/storage/b" || paths[len(paths)-1] != want {
+		t.Errorf("paths = %q, want /storage/b then %s", paths, want)
+	}
+
+	presigned, err := s.PresignGet(t.Context(), hash, time.Minute)
+	if err != nil || !strings.Contains(presigned, want+"?") {
+		t.Errorf("presigned = %s %v", presigned, err)
+	}
+}

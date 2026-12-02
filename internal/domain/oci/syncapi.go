@@ -43,8 +43,8 @@ type SyncRuleResponse struct {
 }
 
 var (
-	tagGlob  = regexp.MustCompile(`^[A-Za-z0-9_*?][A-Za-z0-9._*?-]{0,127}$`)
-	platform = regexp.MustCompile(`^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$`)
+	tagGlob    = regexp.MustCompile(`^[A-Za-z0-9_*?][A-Za-z0-9._*?-]{0,127}$`)
+	platformRe = regexp.MustCompile(`^[a-z0-9]+/[a-z0-9_]+(/[a-z0-9]+)?$`)
 )
 
 // SyncRules lists an OCI mirror's sync rules.
@@ -197,7 +197,7 @@ func applySync(up *mirrormodel.Upstream, rule *ocimodel.SyncRule, in syncInput) 
 		rule.Platforms = nil
 		for _, p := range in.Platforms {
 			p = strings.TrimSpace(p)
-			if p != AllPlatforms && !platform.MatchString(p) {
+			if p != AllPlatforms && !platformRe.MatchString(p) {
 				return "a platform is os/arch or os/arch/variant, as linux/arm64, or all"
 			}
 
@@ -249,8 +249,8 @@ func (h *Handler) DeleteSync(c fiber.Ctx) error {
 	return response.NoContent(c)
 }
 
-// release gives an image's cached files back to eviction, those another rule of the image fetched pinned again by
-// it as it runs at once.
+// release gives an image's cached files back to eviction, those another rule fetched pinned again by it as it runs at
+// once. The prefixes take the images under the image too, their rules run again as well.
 func (h *Handler) release(c fiber.Ctx, repoID, image string) error {
 	if err := h.Runtime.Store.Mirror.Unpin(c.Context(), repoID, Format, []string{"manifests/" + image + "/",
 		"blobs/" + image + "/"}); err != nil {
@@ -263,7 +263,7 @@ func (h *Handler) release(c fiber.Ctx, repoID, image string) error {
 	}
 
 	for _, o := range others {
-		if o.Image == image {
+		if o.Image == image || strings.HasPrefix(o.Image, image+"/") {
 			if _, err := h.Runtime.Store.OCI.RunSyncRuleNow(c.Context(), repoID, o.ID); err != nil {
 				return response.Internal(c, err)
 			}

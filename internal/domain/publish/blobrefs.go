@@ -8,6 +8,21 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/domain/store"
 )
 
+// namedBlobs is every hash a row names, with the size the row says, -1 for none. GC keeps a blob it lists, so a table
+// that names blobs is added here and to blobRefs together.
+const namedBlobs = `
+	SELECT blob_hash AS hash, size FROM packages
+	UNION ALL
+	SELECT blob_hash, size FROM index_files
+	UNION ALL
+	SELECT blob_hash, size FROM upstream_cache WHERE blob_hash <> ''
+	UNION ALL
+	SELECT digest, size FROM oci_blobs
+	UNION ALL
+	SELECT digest, size FROM oci_manifests
+	UNION ALL
+	SELECT c, -1 FROM oci_uploads u, jsonb_array_elements_text(u.chunks) c`
+
 // blobRefs is every row that names a blob, the ones Referenced asks about, with where it is served.
 const blobRefs = `
 	SELECT x.hash, x.kind, p.name AS project, r.name AS repo, x.format, x.path, x.size
@@ -123,19 +138,7 @@ func (s *Store) BlobUsage(ctx context.Context, f store.BlobFilter) ([]store.Blob
 func (s *Store) EachNamed(ctx context.Context, fn func(store.NamedBlob) error) error {
 	rows, err := s.Query(ctx, `
 		SELECT hash, COALESCE(MIN(size) FILTER (WHERE size >= 0), -1), COALESCE(MAX(size) FILTER (WHERE size >= 0), -1)
-		FROM (
-			SELECT blob_hash AS hash, size FROM packages
-			UNION ALL
-			SELECT blob_hash, size FROM index_files
-			UNION ALL
-			SELECT blob_hash, size FROM upstream_cache WHERE blob_hash <> ''
-			UNION ALL
-			SELECT digest, size FROM oci_blobs
-			UNION ALL
-			SELECT digest, size FROM oci_manifests
-			UNION ALL
-			SELECT c, -1 FROM oci_uploads u, jsonb_array_elements_text(u.chunks) c
-		) x
+		FROM (`+namedBlobs+`) x
 		GROUP BY hash
 		ORDER BY hash COLLATE "C"`)
 	if err != nil {

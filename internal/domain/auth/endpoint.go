@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -113,7 +114,7 @@ func (h *Handler) Login(c fiber.Ctx) error {
 
 	// The same answer whichever half was wrong, and a compare against a fixed hash when the account
 	// is missing so the timing matches.
-	hash := dummyHash
+	hash := dummyHash()
 	if u != nil && u.PasswordHash != "" {
 		hash = u.PasswordHash
 	}
@@ -152,7 +153,7 @@ func (h *Handler) signIn(c fiber.Ctx, u *usermodel.User, via string) error {
 		return response.Internal(c, err)
 	}
 
-	return response.Success(c, LoginResponse{ExpiresAt: &sess.ExpiresAt, User: u})
+	return response.Success(c, LoginResponse{ExpiresAt: sess.ExpiresAt, User: u})
 }
 
 // signedIn opens the console session of an account whose every factor is in and records the sign-in.
@@ -177,12 +178,12 @@ func (h *Handler) touchLastLogin(c fiber.Ctx, u *usermodel.User) {
 }
 
 // dummyHash is a bcrypt hash of nothing in particular, compared against when the account does not exist so a missing
-// email takes as long as a wrong password.
-var dummyHash = func() string {
+// email takes as long as a wrong password. Made on first sign-in, not at start.
+var dummyHash = sync.OnceValue(func() string {
 	h, _ := bcrypt.GenerateFromPassword([]byte("pkgyard-no-such-account"), BcryptCost)
 
 	return string(h)
-}()
+})
 
 // startSession opens a console session. Its token goes into the cookie alone, the CLI gets one from CLIToken.
 func (h *Handler) startSession(c fiber.Ctx, u *usermodel.User) (*sessmodel.Session, error) {

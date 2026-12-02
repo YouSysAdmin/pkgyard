@@ -5,6 +5,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 
+	"github.com/yousysadmin/pkgyard/internal/core/ids"
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	tokenmodel "github.com/yousysadmin/pkgyard/internal/models/accesstoken"
 	"github.com/yousysadmin/pkgyard/internal/models/permission"
@@ -80,30 +81,6 @@ func (rc *RequestContext) SharedWriter() bool {
 	return rc != nil && rc.User != nil && rc.User.IsAdmin()
 }
 
-// Reaches reports whether an object of projectID is the caller's to see: its own project's, or shared,
-// or anything for an administrator looking at every project.
-func (rc *RequestContext) Reaches(projectID string) bool {
-	if rc == nil {
-		return false
-	}
-
-	if rc.Project == nil {
-		return rc.SharedWriter()
-	}
-
-	return projectID == "" || projectID == rc.Project.ID
-}
-
-// Writes reports whether an object of projectID may be changed by the caller: an administrator anything,
-// a member its own project's, never a shared one.
-func (rc *RequestContext) Writes(projectID string) bool {
-	if rc.SharedWriter() {
-		return true
-	}
-
-	return projectID != "" && rc.Project != nil && projectID == rc.Project.ID
-}
-
 const localsKey = "pkgyard.request"
 
 // SetRequestContext stores the context on the request.
@@ -138,19 +115,37 @@ func Actor(c fiber.Ctx) (id, email string) {
 	return "", ""
 }
 
-// Owned checks an object of projectID the request is about to read, or with write to change. Another project's object
-// answers as missing, a shared one is read by everyone and changed by administrators only. Nil means go on.
-func Owned(c fiber.Ctx, projectID string, write bool, what string) error {
+// InProject is the request's context when the request is in a project, a 400 saying what of the request needs one
+// otherwise: an administrator looking at every project has to pick one.
+func InProject(c fiber.Ctx, what string) (*RequestContext, error) {
 	rc := GetRequestContext(c)
-	if !rc.Reaches(projectID) {
-		return response.NotFound(c, what+" not found")
+	if rc.ProjectID() == "" {
+		return nil, response.BadRequest(c, what+", choose one first")
 	}
 
-	if write && !rc.Writes(projectID) {
-		return response.Forbidden(c, "a shared "+what+" is changed by administrators only")
-	}
+	return rc, nil
+}
 
-	return nil
+// LoadRef fetches the object ref names, by id or name with find in the request's project, by id alone with get for
+// an administrator looking at every project. A missing one is answered as Load does.
+func LoadRef[T any](
+	c fiber.Ctx, kind, ref string,
+	find func(ctx context.Context, projectID, ref string) (*T, error),
+	get func(ctx context.Context, id string) (*T, error),
+) (*T, error) {
+	project := GetRequestContext(c).ProjectID()
+
+	return Load(c, kind, func(ctx context.Context) (*T, error) {
+		if project != "" {
+			return find(ctx, project, ref)
+		}
+
+		if !ids.Valid(ref) {
+			return nil, nil
+		}
+
+		return get(ctx, ref)
+	})
 }
 
 // Load fetches the object a request names and answers a missing one as 404 "<kind> not found". The error returned
@@ -173,39 +168,3 @@ func LoadWhere[T any](c fiber.Ctx, missing string, get func(ctx context.Context)
 
 	return v, nil
 }
-
-// LoadOwned is Load followed by Owned: the object must be the caller's to see, and to change when write is set.
-// project reads the owning project off the object.
-func LoadOwned[T any](
-	c fiber.Ctx, kind string, write bool, get func(ctx context.Context) (*T, error), project func(*T) string,
-) (*T, error) {
-	v, err := Load(c, kind, get)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := Owned(c, project(v), write, kind); err != nil {
-		return nil, err
-	}
-
-	return v, nil
-}
-
-// LoadIn is Load for what belongs to one project and is never shared, a node or its history: another project's, and
-// one of no project, answer as missing to a caller in a project. project reads it off the object.
-func LoadIn[T any](c fiber.Ctx, kind string, get func(ctx context.Context) (*T, error), project func(*T) string) (*T, error) {
-	v, err := Load(c, kind, get)
-	if err != nil {
-		return nil, err
-	}
-
-	if p := GetRequestContext(c).ProjectID(); p != "" && project(v) != p {
-		return nil, response.NotFound(c, kind+" not found")
-	}
-
-	return v, nil
-}
-
-// UsableIn reports whether an object of objProject, a group or an environment, may be used by something of project:
-// it is that project's or shared.
-func UsableIn(objProject, project string) bool { return objProject == "" || objProject == project }

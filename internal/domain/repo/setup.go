@@ -11,9 +11,9 @@ import (
 
 	"github.com/yousysadmin/pkgyard/internal/core/pgp"
 	"github.com/yousysadmin/pkgyard/internal/core/response"
-	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	mirrormodel "github.com/yousysadmin/pkgyard/internal/models/mirror"
 	repomodel "github.com/yousysadmin/pkgyard/internal/models/repo"
+	"github.com/yousysadmin/pkgyard/internal/pkgformat"
 	"github.com/yousysadmin/pkgyard/internal/pkgformat/formats"
 )
 
@@ -89,6 +89,10 @@ func (h *Handler) Setup(c fiber.Ctx) error {
 	}
 
 	dist, component := c.Query("dist"), c.Query("component")
+	if (dist != "" && !pkgformat.ValidWord(dist)) || (component != "" && !pkgformat.ValidWord(component)) {
+		return response.BadRequest(c, "a dist or a component is letters and digits, with dots, dashes, plus signs and underscores")
+	}
+
 	var components []string
 	for _, d := range dists {
 		if d.Format != format {
@@ -273,26 +277,16 @@ func (h *Handler) osMirrorSetup(c fiber.Ctx, r *repomodel.Repo, up *mirrormodel.
 	case MirrorReplace:
 		return response.Success(c, SetupResponse{Format: up.Format, Mode: mode, Steps: OSMirrorSteps(r, up, root)})
 	case MirrorAdd:
-		dist, component, key := c.Query("dist"), c.Query("component"), c.Query("key")
-		if !osUpstreamPath.MatchString(dist) || !osUpstreamPath.MatchString(component) {
-			return response.BadRequest(c, "dist and component take letters, digits and . _ ~ / -")
-		}
-
+		key := c.Query("key")
 		if key != "" && !keyURL(key) {
 			return response.BadRequest(c, "key must be an http or https address")
 		}
 
-		refresh, err := h.Runtime.Store.Mirror.Refresh(c.Context(), r.ID)
+		dist, components, err := h.mirrorSource(c, r, up)
 		if err != nil {
-			return response.Internal(c, err)
+			return err
 		}
 
-		var targets []string
-		if refresh != nil {
-			targets = refresh.Targets
-		}
-
-		dist, components := sourceOf(up.Format, dist, component, targets)
 		steps := OSSourceSteps(r, up, root, dist, components, cmp.Or(key, KeyPlaceholder))
 
 		return response.Success(c, SetupResponse{Format: up.Format, Mode: mode, Dist: dist,
@@ -302,17 +296,17 @@ func (h *Handler) osMirrorSetup(c fiber.Ctx, r *repomodel.Repo, up *mirrormodel.
 	}
 }
 
-// resignedSetup answers the steps of a mirror signing the upstream's indexes again: those of a repository of its own,
-// its key at its root, for ?dist= and ?component=, the targets it keeps fresh giving them when not named.
-func (h *Handler) resignedSetup(c fiber.Ctx, r *repomodel.Repo, up *mirrormodel.Upstream, root string) error {
+// mirrorSource is the dist and components a machine adds an OS mirror under: ?dist= and ?component=, the targets
+// the mirror keeps fresh giving them when not named. A refused query is answered.
+func (h *Handler) mirrorSource(c fiber.Ctx, r *repomodel.Repo, up *mirrormodel.Upstream) (string, []string, error) {
 	dist, component := c.Query("dist"), c.Query("component")
 	if !osUpstreamPath.MatchString(dist) || !osUpstreamPath.MatchString(component) {
-		return response.BadRequest(c, "dist and component take letters, digits and . _ ~ / -")
+		return "", nil, response.BadRequest(c, "dist and component take letters, digits and . _ ~ / -")
 	}
 
 	refresh, err := h.Runtime.Store.Mirror.Refresh(c.Context(), r.ID)
 	if err != nil {
-		return response.Internal(c, err)
+		return "", nil, response.Internal(c, err)
 	}
 
 	var targets []string
@@ -321,6 +315,18 @@ func (h *Handler) resignedSetup(c fiber.Ctx, r *repomodel.Repo, up *mirrormodel.
 	}
 
 	dist, components := sourceOf(up.Format, dist, component, targets)
+
+	return dist, components, nil
+}
+
+// resignedSetup answers the steps of a mirror signing the upstream's indexes again: those of a repository of its own,
+// its key at its root, for ?dist= and ?component=, the targets it keeps fresh giving them when not named.
+func (h *Handler) resignedSetup(c fiber.Ctx, r *repomodel.Repo, up *mirrormodel.Upstream, root string) error {
+	dist, components, err := h.mirrorSource(c, r, up)
+	if err != nil {
+		return err
+	}
+
 	if up.Format == "rpm" {
 		dist = rpmBaseDir(dist)
 	}
@@ -550,14 +556,9 @@ func (h *Handler) registrySetup(c fiber.Ctx, r *repomodel.Repo) error {
 		return response.Success(c, SetupResponse{Format: string(r.Type), Steps: PyPISteps(r, up, root)})
 	}
 
-	held, _, err := h.Runtime.Store.Package.List(c.Context(), store.PackageFilter{RepoID: r.ID, Format: "npm"}, 500, 0)
+	names, err := h.Runtime.Store.Package.Names(c.Context(), r.ID, "npm", nil)
 	if err != nil {
 		return response.Internal(c, err)
-	}
-
-	var names []string
-	for _, p := range held {
-		names = append(names, p.Name)
 	}
 
 	return response.Success(c, SetupResponse{Format: string(r.Type), Steps: NPMSteps(r, up, root, names)})
@@ -648,7 +649,7 @@ func GemSteps(r *repomodel.Repo, url string) []SetupStep {
 		SetupStep{"Install", "bundle install"},
 		// gem has no credentials of its own, a private source carries the token in its address.
 		SetupStep{"Or install with gem, the source added to rubygems.org", fmt.Sprintf(
-			"gem install <gem> --source %s", gemSourceURL(r, url))},
+			"gem install <gem> --source %s", withToken(url, !r.Public()))},
 	)
 }
 
@@ -656,7 +657,7 @@ func GemSteps(r *repomodel.Repo, url string) []SetupStep {
 // then coming through it too, for its own projects alone otherwise. A private index carries the token as the password
 // in its address, both clients send it on to the files. twine uploads with a write token.
 func PyPISteps(r *repomodel.Repo, up *mirrormodel.Upstream, url string) []SetupStep {
-	index := gemSourceURL(r, url) + "simple/"
+	index := withToken(url, !r.Public()) + "simple/"
 	title := "Point pip and uv at the index, its own projects alone"
 	if up != nil {
 		title = "Point pip and uv at the index, " + up.URL + " through it"
@@ -714,18 +715,4 @@ func OCISteps(r *repomodel.Repo, up *mirrormodel.Upstream, base string) []SetupS
 	}
 
 	return append(steps, SetupStep{"Pull", fmt.Sprintf("docker pull %s/<name>:<tag>", base)})
-}
-
-// gemSourceURL is the source as gem install names it, a private one with the token as the password.
-func gemSourceURL(r *repomodel.Repo, url string) string {
-	if r.Visibility != repomodel.Private {
-		return url
-	}
-
-	scheme, rest, ok := strings.Cut(url, "://")
-	if !ok {
-		return url
-	}
-
-	return scheme + "://token:" + TokenPlaceholder + "@" + rest
 }

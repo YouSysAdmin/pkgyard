@@ -85,43 +85,25 @@ func (h *Handler) Images(c fiber.Ctx) error {
 		count[m.Image]++
 	}
 
-	base := repo.ImageBase(c, h.Runtime.Config, r)
-	out := ImagesResponse{Images: []Image{}}
-	index := map[string]int{}
-	add := func(image string) *Image {
-		i, ok := index[image]
-		if !ok {
-			ref := base
-			if image != "" {
-				ref += "/" + image
-			}
-
-			out.Images = append(out.Images, Image{Image: image, Reference: ref, Tags: []TagInfo{},
-				Manifests: count[image]})
-			i = len(out.Images) - 1
-			index[image] = i
-		}
-
-		return &out.Images[i]
-	}
-
+	out := newImageList(repo.ImageBase(c, h.Runtime.Config, r))
 	for _, t := range tags {
 		m := byDigest[t.Image+"\x00"+t.Digest]
 		if m == nil {
 			continue
 		}
 
-		img := add(t.Image)
+		img := out.add(t.Image)
 		img.Tags = append(img.Tags, TagInfo{Tag: t.Tag, Digest: "sha256:" + m.Digest, MediaType: m.MediaType,
 			Platforms: m.Platforms, Size: pullSize(m, byDigest, sizes), PushedBy: t.PushedBy, UpdatedAt: t.UpdatedAt})
 	}
 
 	// An image whose manifests are all untagged is listed too, it is pulled by digest.
 	for _, m := range manifests {
-		add(m.Image)
+		out.add(m.Image)
 	}
 
 	for i := range out.Images {
+		out.Images[i].Manifests = count[out.Images[i].Image]
 		seen := map[string]bool{}
 		for _, m := range manifests {
 			if m.Image != out.Images[i].Image {
@@ -140,11 +122,40 @@ func (h *Handler) Images(c fiber.Ctx) error {
 
 	sortImages(out.Images)
 
-	return response.Success(c, out)
+	return response.Success(c, out.ImagesResponse)
 }
 
 func sortImages(images []Image) {
 	slices.SortFunc(images, func(a, b Image) int { return strings.Compare(a.Image, b.Image) })
+}
+
+// imageList builds an ImagesResponse, an image added once, the first time it is named.
+type imageList struct {
+	ImagesResponse
+
+	base  string
+	index map[string]int
+}
+
+func newImageList(base string) *imageList {
+	return &imageList{Images: []Image{}, base: base, index: map[string]int{}}
+}
+
+// add is the image of a path, listed now when it was not yet. Its reference is the repository's for "".
+func (l *imageList) add(image string) *Image {
+	i, ok := l.index[image]
+	if !ok {
+		ref := l.base
+		if image != "" {
+			ref += "/" + image
+		}
+
+		l.Images = append(l.Images, Image{Image: image, Reference: ref, Tags: []TagInfo{}})
+		i = len(l.Images) - 1
+		l.index[image] = i
+	}
+
+	return &l.Images[i]
 }
 
 // pullSize is what pulling a manifest fetches: it, its blobs, and for an index every manifest it names with theirs,
@@ -246,7 +257,7 @@ func (h *Handler) DeleteImage(c fiber.Ctx) error {
 			return err
 		}
 
-		return h.dropCached(c, r, []string{"tags/" + image}, []string{"manifests/" + image + "/", "blobs/" + image + "/"})
+		return h.dropImage(c, r, image)
 	}
 
 	n, err := h.Runtime.Store.OCI.DeleteImage(c.Context(), r.ID, image)

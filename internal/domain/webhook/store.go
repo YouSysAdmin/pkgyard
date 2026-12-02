@@ -158,11 +158,12 @@ func scanDeliveryWithPayload(row database.Scanner) (*webhookmodel.Delivery, erro
 	return d, err
 }
 
-// Claim takes due pending deliveries no server holds, oldest first.
+// Claim takes due pending deliveries no server holds, oldest first, and counts the try it makes.
 func (s *Store) Claim(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]*webhookmodel.Delivery, error) {
 	rows, err := s.Query(ctx, `
 		UPDATE webhook_deliveries
-		SET claimed_until = ?
+		SET claimed_until = ?,
+			attempts = attempts + 1
 		WHERE id IN (
 			SELECT id
 			FROM webhook_deliveries
@@ -173,29 +174,36 @@ func (s *Store) Claim(ctx context.Context, now time.Time, lease time.Duration, l
 			LIMIT ?
 			FOR UPDATE SKIP LOCKED
 		)
-		RETURNING `+deliveryColumns+`, payload`,
+		RETURNING `+deliveryColumns+`, payload, claimed_until`,
 		now.Add(lease), now, now, limit)
 	if err != nil {
 		return nil, err
 	}
 
-	return database.Collect(rows, scanDeliveryWithPayload)
+	return database.Collect(rows, func(row database.Scanner) (*webhookmodel.Delivery, error) {
+		d := &webhookmodel.Delivery{}
+		err := row.Scan(&d.ID, &d.WebhookID, &d.EventID, &d.Event, &d.State, &d.Attempts, &d.NextAttemptAt,
+			&d.ResponseStatus, &d.LastError, &d.DurationMS, &d.CreatedAt, database.Time(&d.FinishedAt), &d.Payload,
+			&d.ClaimedUntil)
+
+		return d, err
+	})
 }
 
-// Finish records a try and frees the delivery.
+// Finish records a try and frees the delivery, while the claim it was tried under is still the one held.
 func (s *Store) Finish(ctx context.Context, d *webhookmodel.Delivery) error {
 	_, err := s.Exec(ctx, `
 		UPDATE webhook_deliveries
 		SET state = ?,
-			attempts = ?,
 			next_attempt_at = ?,
 			response_status = ?,
 			last_error = ?,
 			duration_ms = ?,
 			finished_at = ?,
 			claimed_until = NULL
-		WHERE id = ?`,
-		d.State, d.Attempts, d.NextAttemptAt, d.ResponseStatus, d.LastError, d.DurationMS, d.FinishedAt, d.ID)
+		WHERE id = ?
+			AND claimed_until = ?`,
+		d.State, d.NextAttemptAt, d.ResponseStatus, d.LastError, d.DurationMS, d.FinishedAt, d.ID, d.ClaimedUntil)
 
 	return err
 }

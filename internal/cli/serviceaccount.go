@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/url"
@@ -89,7 +90,7 @@ func newServiceAccountListCmd(f *remoteFlags) *cobra.Command {
 					names = append(names, t.Name+" (expires "+ago(t.ExpiresAt)+")")
 				}
 
-				rows = append(rows, []string{a.Name, dash(a.Role), dash(strings.Join(names, ",")), dash(a.Description)})
+				rows = append(rows, []string{a.Name, cmp.Or(a.Role, "-"), cmp.Or(strings.Join(names, ","), "-"), cmp.Or(a.Description, "-")})
 			}
 
 			table(cmd.OutOrStdout(), []string{"NAME", "ROLE", "TOKENS", "DESCRIPTION"}, rows)
@@ -296,7 +297,7 @@ func printServiceAccount(cmd *cobra.Command, asJSON bool, a *serviceAccount) err
 		return printJSON(cmd.OutOrStdout(), a)
 	}
 
-	printLine(cmd.OutOrStdout(), "%s  %s  %s\n", a.Name, dash(a.Role), dash(a.Description))
+	printLine(cmd.OutOrStdout(), "%s  %s  %s\n", a.Name, cmp.Or(a.Role, "-"), cmp.Or(a.Description, "-"))
 
 	return nil
 }

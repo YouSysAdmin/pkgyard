@@ -107,3 +107,19 @@ func TestParseRefusesAliasedStrings(t *testing.T) {
 		t.Errorf("aliased single strings: %v", err)
 	}
 }
+
+// Integer arrays pointing at one range of the store are charged like strings, not decoded once per tag.
+func TestParseRefusesAliasedInts(t *testing.T) {
+	const n = 4096
+	store := append([]byte{}, basics...)
+	run := len(store)
+	store = append(store, make([]byte, n)...)
+	entries := basicEntries()
+	for _, d := range deps {
+		entries = append(entries, [4]uint32{d.flags, typeInt8, uint32(run), n})
+	}
+
+	if _, err := (Format{}).Parse(rpmFile(store, entries)); !errors.Is(err, pkgformat.ErrNotPackage) {
+		t.Errorf("aliased integer arrays: %v", err)
+	}
+}

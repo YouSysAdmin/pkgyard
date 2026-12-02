@@ -42,7 +42,7 @@ type passkeyRenameInput struct {
 // LoginResponse carries the token for callers that cannot keep a cookie, which is the CLI.
 // With SecondFactor set the password was right and the sign-in waits for the second step, no session exists.
 type LoginResponse struct {
-	ExpiresAt    *time.Time       `json:"expires_at,omitempty"`
+	ExpiresAt    time.Time        `json:"expires_at,omitzero"`
 	User         *usermodel.User  `json:"user,omitempty"`
 	SecondFactor *SecondFactorAsk `json:"second_factor,omitempty"`
 }

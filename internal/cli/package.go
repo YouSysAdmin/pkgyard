@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"net/url"
 
 	"github.com/spf13/cobra"
@@ -46,7 +47,7 @@ func newPackageListCmd(f *remoteFlags) *cobra.Command {
 
 			rows := make([][]string, 0, len(list))
 			for _, p := range list {
-				rows = append(rows, []string{p.Name, p.Version, p.Arch, dash(p.Dist), dash(p.Component),
+				rows = append(rows, []string{p.Name, p.Version, p.Arch, cmp.Or(p.Dist, "-"), cmp.Or(p.Component, "-"),
 					text.Bytes(p.Size), ago(&p.CreatedAt), p.ID})
 			}
 

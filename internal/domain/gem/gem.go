@@ -14,7 +14,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"time"
@@ -22,11 +21,9 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/yousysadmin/pkgyard/internal/core/env"
-	"github.com/yousysadmin/pkgyard/internal/core/eventbus"
 	"github.com/yousysadmin/pkgyard/internal/core/ids"
 	"github.com/yousysadmin/pkgyard/internal/core/metrics"
 	"github.com/yousysadmin/pkgyard/internal/core/response"
-	"github.com/yousysadmin/pkgyard/internal/database"
 	"github.com/yousysadmin/pkgyard/internal/domain"
 	"github.com/yousysadmin/pkgyard/internal/domain/mirror"
 	"github.com/yousysadmin/pkgyard/internal/domain/pkg"
@@ -113,7 +110,7 @@ func serveIndex(c fiber.Ctx, r *repomodel.Repo, body []byte) error {
 	c.Set("Repr-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(digest[:])+":")
 	c.Set(fiber.HeaderContentType, "text/plain; charset=utf-8")
 	c.Set(fiber.HeaderAcceptRanges, "bytes")
-	c.Set(fiber.HeaderCacheControl, cacheControl(r, false))
+	c.Set(fiber.HeaderCacheControl, response.CacheControl(r.Public(), false))
 	if strings.Contains(c.Get(fiber.HeaderIfNoneMatch), etag) {
 		return c.SendStatus(fiber.StatusNotModified)
 	}
@@ -132,7 +129,7 @@ func serveIndex(c fiber.Ctx, r *repomodel.Repo, body []byte) error {
 	}
 
 	if c.Method() == fiber.MethodHead {
-		return c.SendStatus(c.Response().StatusCode())
+		return response.Head(c, int64(len(body)))
 	}
 
 	return c.Send(body)
@@ -155,7 +152,7 @@ func (h *Handler) file(c fiber.Ctx, req Request, file string) error {
 	}
 
 	c.Set(fiber.HeaderContentType, fiber.MIMEOctetStream)
-	c.Set(fiber.HeaderCacheControl, cacheControl(req.Repo, true))
+	c.Set(fiber.HeaderCacheControl, response.CacheControl(req.Repo.Public(), true))
 	c.Set(fiber.HeaderETag, `"`+p.BlobHash+`"`)
 
 	return c.SendStream(body, int(n))
@@ -166,23 +163,23 @@ const quickDir = "quick/Marshal.4.8/"
 
 // quick answers a version's specification in Ruby's Marshal, deflated, written from the spec read at push.
 func (h *Handler) quick(c fiber.Ctx, req Request, full string) error {
-	gems, err := h.Runtime.Store.Package.InFormat(c.Context(), req.Repo.ID, Format)
+	p, err := h.Runtime.Store.Package.AtPath(c.Context(), req.Repo.ID, Format, "gems/"+full+".gem")
 	if err != nil {
 		return response.Internal(c, err)
 	}
 
-	var s Spec
-	for _, p := range gems {
-		if p.Path == "gems/"+full+".gem" {
-			raw, _ := json.Marshal(p.Fields[FieldSpec], jsontext.AllowInvalidUTF8(true))
-			_ = json.Unmarshal(raw, &s, jsontext.AllowInvalidUTF8(true))
-
-			break
-		}
+	if p == nil {
+		return text(c, fiber.StatusNotFound, "not found")
 	}
 
-	if s.Name == "" {
-		return text(c, fiber.StatusNotFound, "not found")
+	var s Spec
+	raw, err := json.Marshal(p.Fields[FieldSpec], jsontext.AllowInvalidUTF8(true))
+	if err == nil {
+		err = json.Unmarshal(raw, &s, jsontext.AllowInvalidUTF8(true))
+	}
+
+	if err != nil {
+		return response.Internal(c, err)
 	}
 
 	body, err := quickSpec(&s)
@@ -191,9 +188,9 @@ func (h *Handler) quick(c fiber.Ctx, req Request, full string) error {
 	}
 
 	c.Set(fiber.HeaderContentType, fiber.MIMEOctetStream)
-	c.Set(fiber.HeaderCacheControl, cacheControl(req.Repo, true))
+	c.Set(fiber.HeaderCacheControl, response.CacheControl(req.Repo.Public(), true))
 	if c.Method() == fiber.MethodHead {
-		return c.SendStatus(fiber.StatusOK)
+		return response.Head(c, int64(len(body)))
 	}
 
 	return c.Send(body)
@@ -212,7 +209,7 @@ func (h *Handler) push(c fiber.Ctx, req Request) error {
 	}
 
 	limit := h.Runtime.Config.Limits.UploadBytes()
-	sp, err := pkg.Spool(body(c), limit)
+	sp, err := pkg.Spool(response.Body(c), limit)
 	if errors.Is(err, pkg.ErrTooLarge) {
 		return text(c, fiber.StatusRequestEntityTooLarge, "the gem is larger than limits.upload")
 	}
@@ -228,21 +225,16 @@ func (h *Handler) push(c fiber.Ctx, req Request) error {
 		return text(c, fiber.StatusUnprocessableEntity, err.Error())
 	}
 
-	hash, size, err := h.Runtime.Blob.Put(c.Context(), sp.Reader())
-	if err != nil {
-		return response.Internal(c, err)
-	}
-
 	fields := map[string]any{}
 	raw, _ := jsonnum.Marshal(spec)
 	_ = jsonnum.Unmarshal(raw, &fields)
 	p := &repomodel.Package{
 		ID: ids.New(), RepoID: req.Repo.ID, Format: Format, Name: spec.Name, Version: spec.Version, Arch: spec.Platform,
-		Path: "gems/" + spec.File(), BlobHash: hash, Size: size, MD5: sp.MD5, SHA1: sp.SHA1, SHA512: sp.SHA512,
-		Summary: spec.Summary, Fields: map[string]any{FieldSpec: fields}, UploadedBy: rc.User.Email,
+		Path: "gems/" + spec.File(), Summary: spec.Summary, Fields: map[string]any{FieldSpec: fields},
+		UploadedBy: rc.User.Email,
 	}
-	if err := h.Runtime.Store.Package.Create(c.Context(), p, rc.User.ID); err != nil {
-		if database.UniqueViolation(err, "") {
+	if err := pkg.Commit(c.Context(), h.Runtime, sp, p, rc.User.ID); err != nil {
+		if errors.Is(err, pkg.ErrExists) {
 			return text(c, fiber.StatusConflict, fmt.Sprintf("%s %s is pushed already, push it under a new version",
 				spec.Name, spec.Full()))
 		}
@@ -251,7 +243,7 @@ func (h *Handler) push(c fiber.Ctx, req Request) error {
 	}
 
 	metrics.PackagesUploaded.Add(Format)
-	h.event("package.uploaded", req.Repo, p)
+	pkg.Publish(h.Runtime, pkg.EventUploaded, req.Repo, p, nil)
 
 	return text(c, fiber.StatusOK, fmt.Sprintf("Successfully registered gem: %s (%s)", spec.Name, spec.Full()))
 }
@@ -288,15 +280,9 @@ func (h *Handler) yank(c fiber.Ctx, req Request) error {
 		return response.Internal(c, err)
 	}
 
-	h.event("package.deleted", req.Repo, p)
+	pkg.Publish(h.Runtime, pkg.EventDeleted, req.Repo, p, nil)
 
 	return text(c, fiber.StatusOK, fmt.Sprintf("Successfully deleted gem: %s (%s)", name, full))
-}
-
-func (h *Handler) event(kind string, r *repomodel.Repo, p *repomodel.Package) {
-	h.Runtime.Events.Publish(eventbus.Event{Type: kind, RepoID: r.ID, Repo: r.Name, ProjectID: r.ProjectID,
-		Payload: map[string]any{"id": p.ID, "name": p.Name, "version": p.Version, "arch": p.Arch, "format": Format,
-			"dist": "", "component": "", "path": p.Path, "sha256": p.BlobHash, "size": p.Size}})
 }
 
 // compact is a source's compact index: its names in order, each one's info file, and when the first gem came.
@@ -393,32 +379,9 @@ func (idx *compact) versions() []byte {
 	return []byte(b.String())
 }
 
-// cacheControl lets shared caches keep a public source's gems a day, an index is asked for every time.
-func cacheControl(r *repomodel.Repo, immutable bool) string {
-	scope := "private"
-	if r.Visibility == repomodel.Public {
-		scope = "public"
-	}
-
-	if immutable {
-		return scope + ", max-age=86400"
-	}
-
-	return scope + ", no-cache"
-}
-
 // text answers as rubygems.org does, plain text gem prints.
 func text(c fiber.Ctx, status int, msg string) error {
 	c.Set(fiber.HeaderContentType, "text/plain; charset=utf-8")
 
 	return c.Status(status).SendString(msg)
-}
-
-// body is the request body, the stream a large one arrives as or the bytes of a small one.
-func body(c fiber.Ctx) io.Reader {
-	if c.Request().IsBodyStream() {
-		return c.Request().BodyStream()
-	}
-
-	return bytes.NewReader(c.Body())
 }

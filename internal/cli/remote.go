@@ -52,8 +52,7 @@ func printJSON(w io.Writer, v any) error {
 }
 
 // table renders rows with aligned columns. A cell is text a server answered, much of it what another operator wrote,
-// facts, packages) or another operator wrote, so each is printed as visibleLine gives it: a control character in one
-// would redraw the rows around it.
+// so each is printed as visibleLine gives it: a control character in one would redraw the rows around it.
 func table(w io.Writer, header []string, rows [][]string) {
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
 	_, _ = fmt.Fprintln(tw, strings.Join(header, "\t"))
@@ -103,12 +102,4 @@ func span(d time.Duration) string {
 	default:
 		return fmt.Sprintf("%dd", int(d.Hours()/24))
 	}
-}
-
-func dash(s string) string {
-	if s == "" {
-		return "-"
-	}
-
-	return s
 }

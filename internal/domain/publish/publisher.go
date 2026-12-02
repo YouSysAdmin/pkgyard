@@ -14,6 +14,7 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/core/env"
 	"github.com/yousysadmin/pkgyard/internal/core/eventbus"
 	"github.com/yousysadmin/pkgyard/internal/core/metrics"
+	"github.com/yousysadmin/pkgyard/internal/domain/pkg"
 	"github.com/yousysadmin/pkgyard/internal/domain/repo"
 	"github.com/yousysadmin/pkgyard/internal/domain/signingkey"
 	"github.com/yousysadmin/pkgyard/internal/domain/store"
@@ -240,9 +241,7 @@ func (p *Publisher) prune(ctx context.Context, r *repomodel.Repo, format pkgform
 
 			p.rt.Log.Info("pruned an old version", "repo", r.Name, "package", old.Name, "version", old.Version,
 				"arch", old.Arch, "dist", old.Dist)
-			p.rt.Events.Publish(eventbus.Event{Type: "package.deleted", RepoID: r.ID, Repo: r.Name, ProjectID: r.ProjectID,
-				Payload: map[string]any{"name": old.Name, "version": old.Version, "arch": old.Arch, "dist": old.Dist,
-					"format": old.Format, "pruned": true}})
+			pkg.Publish(p.rt, pkg.EventDeleted, r, old, map[string]any{"pruned": true})
 		}
 	}
 

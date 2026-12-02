@@ -103,7 +103,7 @@ func newAuditListCmd(f *remoteFlags) *cobra.Command {
 					result += ", " + e.Error
 				}
 
-				rows = append(rows, []string{e.At.Local().Format(time.RFC3339), dash(e.UserEmail), what, result})
+				rows = append(rows, []string{e.At.Local().Format(time.RFC3339), cmp.Or(e.UserEmail, "-"), what, result})
 			}
 
 			table(cmd.OutOrStdout(), []string{"WHEN", "WHO", "WHAT", "RESULT"}, rows)

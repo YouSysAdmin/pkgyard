@@ -1,6 +1,7 @@
 package deb
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 )
@@ -10,12 +11,8 @@ import (
 func (Format) CompareVersions(a, b string) int {
 	ea, ua, ra := splitVersion(a)
 	eb, ub, rb := splitVersion(b)
-	if ea != eb {
-		if ea < eb {
-			return -1
-		}
-
-		return 1
+	if c := cmp.Compare(ea, eb); c != 0 {
+		return c
 	}
 
 	if c := verrevcmp(ua, ub); c != 0 {
@@ -68,7 +65,7 @@ func verrevcmp(a, b string) int {
 	for i < len(a) || j < len(b) {
 		for (i < len(a) && !isDigit(a[i])) || (j < len(b) && !isDigit(b[j])) {
 			if ac, bc := order(a, i), order(b, j); ac != bc {
-				return sign(ac - bc)
+				return cmp.Compare(ac, bc)
 			}
 
 			i++
@@ -86,7 +83,7 @@ func verrevcmp(a, b string) int {
 		first := 0
 		for i < len(a) && j < len(b) && isDigit(a[i]) && isDigit(b[j]) {
 			if first == 0 {
-				first = int(a[i]) - int(b[j])
+				first = cmp.Compare(a[i], b[j])
 			}
 
 			i++
@@ -102,20 +99,9 @@ func verrevcmp(a, b string) int {
 		}
 
 		if first != 0 {
-			return sign(first)
+			return first
 		}
 	}
 
 	return 0
-}
-
-func sign(n int) int {
-	switch {
-	case n < 0:
-		return -1
-	case n > 0:
-		return 1
-	default:
-		return 0
-	}
 }

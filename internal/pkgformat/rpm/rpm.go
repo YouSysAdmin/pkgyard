@@ -135,24 +135,12 @@ type Change struct {
 // names it.
 func (Format) Parse(r io.Reader) (*pkgformat.Meta, error) {
 	br := bufio.NewReader(r)
-	lead := make([]byte, 96)
-	if _, err := io.ReadFull(br, lead); err != nil || string(lead[:4]) != "\xed\xab\xee\xdb" {
-		return nil, pkgformat.NotPackage(Name, "no rpm lead")
+	lead, sig, pad, err := readSignature(br)
+	if err != nil {
+		return nil, err
 	}
 
 	source := lead[7] == 1
-
-	sig, err := readHeader(br)
-	if err != nil {
-		return nil, pkgformat.NotPackage(Name, "signature %v", err)
-	}
-
-	// The signature header is padded to eight bytes, the main one follows.
-	pad := (8 - sig.size%8) % 8
-	if _, err := br.Discard(int(pad)); err != nil {
-		return nil, pkgformat.NotPackage(Name, "signature padding cut short")
-	}
-
 	start := 96 + sig.size + pad
 	h, err := readHeader(br)
 	if err != nil {
@@ -160,6 +148,27 @@ func (Format) Parse(r io.Reader) (*pkgformat.Meta, error) {
 	}
 
 	return metaOf(h, sig, source, start, start+h.size)
+}
+
+// readSignature reads the lead and the signature header with the padding after it, leaving br at the main header.
+func readSignature(br *bufio.Reader) ([]byte, *header, int64, error) {
+	lead := make([]byte, 96)
+	if _, err := io.ReadFull(br, lead); err != nil || string(lead[:4]) != "\xed\xab\xee\xdb" {
+		return nil, nil, 0, pkgformat.NotPackage(Name, "no rpm lead")
+	}
+
+	sig, err := readHeader(br)
+	if err != nil {
+		return nil, nil, 0, pkgformat.NotPackage(Name, "signature %v", err)
+	}
+
+	// The signature header is padded to eight bytes, the main one follows.
+	pad := (8 - sig.size%8) % 8
+	if _, err := br.Discard(int(pad)); err != nil {
+		return nil, nil, 0, pkgformat.NotPackage(Name, "signature padding cut short")
+	}
+
+	return lead, sig, pad, nil
 }
 
 func metaOf(h, sig *header, source bool, start, end int64) (*pkgformat.Meta, error) {

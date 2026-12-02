@@ -1,6 +1,7 @@
 package apk
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 )
@@ -78,36 +79,28 @@ func (Format) CompareVersions(a, b string) int {
 		return strings.Compare(a, b)
 	}
 
-	for k := 0; k < len(x.numbers) && k < len(y.numbers); k++ {
+	for k := range min(len(x.numbers), len(y.numbers)) {
 		if c := compareNumber(x.numbers[k], y.numbers[k], k > 0); c != 0 {
 			return c
 		}
 	}
 
-	if len(x.numbers) != len(y.numbers) {
-		if len(x.numbers) > len(y.numbers) {
-			return 1
-		}
-
-		return -1
+	if c := cmp.Compare(len(x.numbers), len(y.numbers)); c != 0 {
+		return c
 	}
 
 	if c := strings.Compare(x.letter, y.letter); c != 0 {
 		return c
 	}
 
-	for k := 0; k < len(x.suffixes) || k < len(y.suffixes); k++ {
+	for k := range max(len(x.suffixes), len(y.suffixes)) {
 		sx, sy := suffixAt(x.suffixes, k), suffixAt(y.suffixes, k)
-		if sx != sy {
-			if sx[0] != sy[0] {
-				return cmpInt(sx[0], sy[0])
-			}
-
-			return cmpInt(sx[1], sy[1])
+		if c := cmp.Or(cmp.Compare(sx[0], sy[0]), cmp.Compare(sx[1], sy[1])); c != 0 {
+			return c
 		}
 	}
 
-	return cmpInt(x.revision, y.revision)
+	return cmp.Compare(x.revision, y.revision)
 }
 
 func suffixAt(list [][2]int, k int) [2]int {
@@ -126,19 +119,8 @@ func compareNumber(a, b string, fraction bool) int {
 
 	a, b = strings.TrimLeft(a, "0"), strings.TrimLeft(b, "0")
 	if len(a) != len(b) {
-		return cmpInt(len(a), len(b))
+		return cmp.Compare(len(a), len(b))
 	}
 
 	return strings.Compare(a, b)
-}
-
-func cmpInt(a, b int) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	default:
-		return 0
-	}
 }

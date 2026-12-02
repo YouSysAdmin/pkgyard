@@ -1,6 +1,7 @@
 package arch
 
 import (
+	"cmp"
 	"strings"
 )
 
@@ -71,12 +72,8 @@ func rpmvercmp(a, b string) int {
 		}
 
 		// Separators of different lengths decide: more separators is the newer.
-		if i-si != j-sj {
-			if i-si < j-sj {
-				return -1
-			}
-
-			return 1
+		if c := cmp.Compare(i-si, j-sj); c != 0 {
+			return c
 		}
 
 		pi, pj := i, j
@@ -111,12 +108,8 @@ func rpmvercmp(a, b string) int {
 
 		if numeric {
 			x, y = strings.TrimLeft(x, "0"), strings.TrimLeft(y, "0")
-			if len(x) != len(y) {
-				if len(x) > len(y) {
-					return 1
-				}
-
-				return -1
+			if c := cmp.Compare(len(x), len(y)); c != 0 {
+				return c
 			}
 		}
 

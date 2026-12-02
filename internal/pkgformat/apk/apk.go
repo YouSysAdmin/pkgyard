@@ -125,7 +125,7 @@ func segment(z *gzip.Reader) (map[string][]string, error) {
 		}
 
 		if strings.TrimPrefix(h.Name, "./") == ".PKGINFO" {
-			if info, err = readInfo(tr); err != nil {
+			if info, err = pkgformat.ReadKeyValues(Name, ".PKGINFO", tr, maxInfo); err != nil {
 				return nil, err
 			}
 		}
@@ -141,10 +141,10 @@ func segment(z *gzip.Reader) (map[string][]string, error) {
 
 func metaOf(info map[string][]string, checksum string) (*pkgformat.Meta, error) {
 	m := &pkgformat.Meta{
-		Name:    first(info, "pkgname"),
-		Version: first(info, "pkgver"),
-		Arch:    first(info, "arch"),
-		Summary: first(info, "pkgdesc"),
+		Name:    pkgformat.First(info, "pkgname"),
+		Version: pkgformat.First(info, "pkgver"),
+		Arch:    pkgformat.First(info, "arch"),
+		Summary: pkgformat.First(info, "pkgdesc"),
 		Fields:  map[string]any{FieldInfo: info, FieldChecksum: checksum},
 	}
 
@@ -159,42 +159,6 @@ func metaOf(info map[string][]string, checksum string) (*pkgformat.Meta, error) 
 	}
 
 	return m, nil
-}
-
-// readInfo reads .PKGINFO: key = value lines, a key repeated for each of its values, # for comments.
-func readInfo(r io.Reader) (map[string][]string, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxInfo+1))
-	if err != nil {
-		return nil, pkgformat.NotPackage(Name, ".PKGINFO: %v", err)
-	}
-
-	if len(data) > maxInfo {
-		return nil, pkgformat.NotPackage(Name, ".PKGINFO larger than %d bytes", maxInfo)
-	}
-
-	out := map[string][]string{}
-	for line := range strings.SplitSeq(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		key, value, ok := strings.Cut(line, "=")
-		if ok {
-			key = strings.TrimSpace(key)
-			out[key] = append(out[key], strings.TrimSpace(value))
-		}
-	}
-
-	return out, nil
-}
-
-func first(info map[string][]string, key string) string {
-	if v := info[key]; len(v) > 0 {
-		return v[0]
-	}
-
-	return ""
 }
 
 // countingReader hands gzip a byte reader, which it then reads without buffering ahead, so every byte it takes

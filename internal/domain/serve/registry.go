@@ -1,7 +1,6 @@
 package serve
 
 import (
-	"cmp"
 	"encoding/base64"
 	"strings"
 
@@ -10,6 +9,7 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	"github.com/yousysadmin/pkgyard/internal/domain"
 	"github.com/yousysadmin/pkgyard/internal/domain/oci"
+	"github.com/yousysadmin/pkgyard/internal/domain/repo"
 	repomodel "github.com/yousysadmin/pkgyard/internal/models/repo"
 )
 
@@ -21,9 +21,7 @@ func (h *Handler) Registry(c fiber.Ctx) error {
 		return oci.Fail(c, fiber.StatusNotFound, "UNSUPPORTED", "the registry is not served")
 	}
 
-	base := cmp.Or(strings.TrimSuffix(h.Runtime.Config.Server.PublicURL, "/"), c.BaseURL())
-
-	oci.SetRealm(c, base+"/v2/token")
+	oci.SetRealm(c, repo.PublicBase(c, h.Runtime.Config)+"/v2/token")
 
 	// The anonymous bearer the realm hands out is no credential.
 	if c.Get(fiber.HeaderAuthorization) == "Bearer "+oci.Anonymous {
@@ -72,7 +70,7 @@ func (h *Handler) Registry(c fiber.Ctx) error {
 
 	// A private repository is read only by those it is for, whatever the method: the answer to anybody else is the
 	// one an unknown name gets, so it does not tell the repository is there.
-	if r.Visibility != repomodel.Public {
+	if !r.Public() {
 		rc, allowed, err := h.access(c, r, domain.NeedRead)
 		if err != nil {
 			return response.Internal(c, err)
@@ -93,7 +91,7 @@ func (h *Handler) Registry(c fiber.Ctx) error {
 	}
 
 	return h.OCI.Handle(c, oci.Request{Repo: r, Path: p, Upstream: up,
-		Access: func(need domain.Need) (*domain.RequestContext, bool, error) { return h.access(c, r, need) },
+		Access: h.accessFor(c, r),
 		Mount:  func(from string) (string, error) { return h.mountable(c, from) }})
 }
 
@@ -186,7 +184,7 @@ func (h *Handler) mountable(c fiber.Ctx, from string) (string, error) {
 		return "", err
 	}
 
-	if r.Visibility != repomodel.Public {
+	if !r.Public() {
 		_, ok, err := h.access(c, r, domain.NeedRead)
 		if err != nil || !ok {
 			return "", err

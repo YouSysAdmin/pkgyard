@@ -198,7 +198,9 @@ func (c *Client) do(ctx context.Context, method, path string, body io.Reader, co
 	}
 
 	if resp.StatusCode == http.StatusUnauthorized && c.saved {
-		return fmt.Errorf("the token for %s was refused, it expired or was revoked, run pkgyard login again", c.Server)
+		msg := fmt.Sprintf("the token for %s was refused, it expired or was revoked, run pkgyard login again", c.Server)
+
+		return &APIError{Status: resp.StatusCode, Method: method, Path: path, Message: msg, Body: data}
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {

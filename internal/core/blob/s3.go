@@ -15,6 +15,7 @@ import (
 
 	"github.com/yousysadmin/pkgyard/internal/core/awsapi"
 	"github.com/yousysadmin/pkgyard/internal/core/netproxy"
+	"github.com/yousysadmin/pkgyard/internal/core/retry"
 )
 
 // S3Config is where blobs live in S3 or an S3 compatible store. With no keys the store looks
@@ -90,18 +91,19 @@ func NewS3(ctx context.Context, cfg S3Config) (*S3, error) {
 	return s, nil
 }
 
+// objectURL is the object's address under the endpoint's own path, the bucket's for an empty key.
 func (s *S3) objectURL(key string) *url.URL {
 	u := *s.base
+	u.RawPath = ""
+	u.Path = strings.TrimRight(u.Path, "/")
 	if s.cfg.PathStyle {
-		u.Path = "/" + s.cfg.Bucket
-	} else {
-		u.Path = ""
+		u.Path += "/" + s.cfg.Bucket
 	}
 
 	if key != "" {
 		u.Path += "/" + key
 	} else if !s.cfg.PathStyle {
-		u.Path = "/"
+		u.Path += "/"
 	}
 
 	return &u
@@ -121,8 +123,64 @@ func (s *S3) send(ctx context.Context, method string, u *url.URL, body io.Reader
 	return s.sendWith(ctx, method, u, body, payloadHash, size, nil)
 }
 
-// sendWith is send with headers of the request's own, set before it is signed.
+// s3Attempts bounds the tries of a request S3 answered with a server error, a 503 SlowDown under load included.
+const s3Attempts = 4
+
+// sendWith is send with headers of the request's own, set before it is signed. A server error is tried again when
+// the body can be sent again: none, or one that seeks back to where it started.
 func (s *S3) sendWith(ctx context.Context, method string, u *url.URL, body io.Reader, payloadHash string, size int64,
+	headers map[string]string,
+) (*http.Response, error) {
+	// An empty body goes as NoBody: a reader with a zero length is sent chunked, without the Content-Length S3 needs.
+	if body != nil && size == 0 {
+		body = http.NoBody
+	}
+
+	attempts, start := s3Attempts, int64(0)
+	seeker, seekable := body.(io.Seeker)
+	switch {
+	case seekable:
+		var err error
+		if start, err = seeker.Seek(0, io.SeekCurrent); err != nil {
+			return nil, err
+		}
+	case body != nil && body != http.NoBody:
+		attempts = 1
+	}
+
+	var resp *http.Response
+	err := retry.Do(ctx, attempts, 200*time.Millisecond, func() (bool, error) {
+		if resp != nil {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			_ = resp.Body.Close()
+		}
+
+		if seekable {
+			if _, err := seeker.Seek(start, io.SeekStart); err != nil {
+				return false, err
+			}
+		}
+
+		var err error
+		resp, err = s.sendOnce(ctx, method, u, body, payloadHash, size, headers) //nolint:bodyclose // the caller closes it
+		if err != nil {
+			return false, err
+		}
+
+		return resp.StatusCode >= 500, nil
+	})
+	if err != nil {
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+
+		return nil, err
+	}
+
+	return resp, nil
+}
+
+func (s *S3) sendOnce(ctx context.Context, method string, u *url.URL, body io.Reader, payloadHash string, size int64,
 	headers map[string]string,
 ) (*http.Response, error) {
 	creds, err := s.creds.Get(ctx)
@@ -130,9 +188,9 @@ func (s *S3) sendWith(ctx context.Context, method string, u *url.URL, body io.Re
 		return nil, err
 	}
 
-	// An empty body goes as NoBody: a reader with a zero length is sent chunked, without the Content-Length S3 needs.
-	if body != nil && size == 0 {
-		body = http.NoBody
+	// The transport closes a body it is given, the caller's file stays open for another attempt.
+	if body != nil && body != http.NoBody {
+		body = io.NopCloser(body)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)

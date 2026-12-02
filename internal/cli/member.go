@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -42,7 +43,7 @@ func newMemberListCmd(f *remoteFlags) *cobra.Command {
 
 			rows := make([][]string, 0, len(members))
 			for _, m := range members {
-				rows = append(rows, []string{m.Email, dash(m.RoleName), yesNo(m.Owner)})
+				rows = append(rows, []string{m.Email, cmp.Or(m.RoleName, "-"), yesNo(m.Owner)})
 			}
 
 			table(cmd.OutOrStdout(), []string{"EMAIL", "ROLE", "OWNER"}, rows)
@@ -75,7 +76,7 @@ func newMemberSetCmd(f *remoteFlags) *cobra.Command {
 				return printJSON(cmd.OutOrStdout(), m)
 			}
 
-			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s  %s%s\n", m.Email, dash(m.RoleName), map[bool]string{true: "  owner"}[m.Owner])
+			_, _ = fmt.Fprintf(cmd.OutOrStdout(), "%s  %s%s\n", m.Email, cmp.Or(m.RoleName, "-"), map[bool]string{true: "  owner"}[m.Owner])
 
 			return nil
 		},

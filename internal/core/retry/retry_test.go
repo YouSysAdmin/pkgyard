@@ -2,6 +2,7 @@ package retry
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -36,5 +37,34 @@ func TestBackoff(t *testing.T) {
 		if d := Jitter(time.Second); d < time.Second/2 || d >= 3*time.Second/2 {
 			t.Fatalf("Jitter = %s", d)
 		}
+	}
+}
+
+func TestDo(t *testing.T) {
+	calls := 0
+	err := Do(context.Background(), 3, time.Millisecond, func() (bool, error) {
+		calls++
+
+		return calls < 2, nil
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("Do = %v after %d calls, want nil after 2", err, calls)
+	}
+
+	calls = 0
+	_ = Do(context.Background(), 3, time.Millisecond, func() (bool, error) {
+		calls++
+
+		return true, nil
+	})
+	if calls != 3 {
+		t.Fatalf("Do made %d calls, want 3", calls)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if err := Do(ctx, 3, time.Hour, func() (bool, error) { return true, nil }); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Do on a cancelled context = %v", err)
 	}
 }

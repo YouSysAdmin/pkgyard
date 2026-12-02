@@ -4,19 +4,21 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
-	"io"
+	"maps"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
 
-	"github.com/yousysadmin/pkgyard/internal/core/eventbus"
 	"github.com/yousysadmin/pkgyard/internal/core/limitio"
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	"github.com/yousysadmin/pkgyard/internal/domain"
+	"github.com/yousysadmin/pkgyard/internal/domain/pkg"
 	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	"github.com/yousysadmin/pkgyard/internal/jsonnum"
 	repomodel "github.com/yousysadmin/pkgyard/internal/models/repo"
@@ -53,7 +55,11 @@ func (h *Handler) rewrite(c fiber.Ctx, req Request, name, revision string) error
 		return err
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(body(c), auditLimit))
+	raw, err := limitio.ReadAll(response.Body(c), auditLimit)
+	if errors.Is(err, limitio.ErrTooLarge) {
+		return response.Coded(c, fiber.StatusRequestEntityTooLarge, "the document is larger than the registry takes")
+	}
+
 	if err != nil {
 		return response.Internal(c, err)
 	}
@@ -203,9 +209,7 @@ func (h *Handler) remove(c fiber.Ctx, r *repomodel.Repo, p *repomodel.Package) e
 		return response.Internal(c, err)
 	}
 
-	h.Runtime.Events.Publish(eventbus.Event{Type: "package.deleted", RepoID: r.ID, Repo: r.Name, ProjectID: r.ProjectID,
-		Payload: map[string]any{"id": p.ID, "name": p.Name, "version": p.Version, "arch": "", "format": Format,
-			"dist": "", "component": "", "path": p.Path, "sha256": p.BlobHash, "size": p.Size}})
+	pkg.Publish(h.Runtime, pkg.EventDeleted, r, p, nil)
 
 	return nil
 }
@@ -259,7 +263,9 @@ func (h *Handler) search(c fiber.Ctx, req Request) error {
 		objects = append(objects, o)
 	}
 
-	if up, err := h.upstream(c.Context(), req.Repo, "", false); err == nil && up != nil && len(objects) < size {
+	// A held or private name is not told to the upstream.
+	if up, err := h.upstream(c.Context(), req.Repo, "", false); err == nil && up != nil && len(objects) < size &&
+		!seen[text] && !up.IsPrivate(text) {
 		q := url.Values{"text": {text}, "size": {strconv.Itoa(size)}}
 		resp, err := h.Mirror.Forward(c.Context(), up, fiber.MethodGet, "-/v1/search?"+q.Encode(), nil,
 			map[string]string{"Accept": fiber.MIMEApplicationJSON})
@@ -296,7 +302,7 @@ func (h *Handler) search(c fiber.Ctx, req Request) error {
 // audit passes npm audit's bulk request to the upstream through its proxy, the names held and the private ones taken
 // out first: they are the projects' own, the upstream knows nothing of them and is not told of them either.
 func (h *Handler) audit(c fiber.Ctx, req Request) error {
-	if req.Repo.Visibility != repomodel.Public {
+	if !req.Repo.Public() {
 		rc, ok, err := req.Access(domain.NeedRead)
 		if err != nil {
 			return response.Internal(c, err)
@@ -316,7 +322,7 @@ func (h *Handler) audit(c fiber.Ctx, req Request) error {
 		return notFound(c)
 	}
 
-	raw, err := limitio.ReadAll(body(c), auditLimit)
+	raw, err := limitio.ReadAll(response.Body(c), auditLimit)
 	if err != nil {
 		return badRequest(c, "the audit request is larger than the registry takes")
 	}
@@ -337,16 +343,16 @@ func (h *Handler) audit(c fiber.Ctx, req Request) error {
 		return badRequest(c, "the audit request is not the names and versions npm sends")
 	}
 
-	for name := range asked {
-		held, err := h.Runtime.Store.Package.Named(c.Context(), req.Repo.ID, Format, name)
-		if err != nil {
-			return response.Internal(c, err)
-		}
-
-		if len(held) > 0 || up.IsPrivate(name) {
-			delete(asked, name)
-		}
+	held, err := h.Runtime.Store.Package.Names(c.Context(), req.Repo.ID, Format, slices.Collect(maps.Keys(asked)))
+	if err != nil {
+		return response.Internal(c, err)
 	}
+
+	for _, name := range held {
+		delete(asked, name)
+	}
+
+	maps.DeleteFunc(asked, func(name string, _ jsontext.Value) bool { return up.IsPrivate(name) })
 
 	out, err := jsonnum.Marshal(asked)
 	if err != nil {

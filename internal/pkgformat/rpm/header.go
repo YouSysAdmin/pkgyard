@@ -24,8 +24,9 @@ const (
 	maxEntries = 1 << 16
 	maxStore   = 64 << 20
 
-	// maxDecoded bounds the strings a header's tags decode to in all, far past the files and dependencies of any
-	// real package. Each becomes a struct of tens of bytes, so the store's size alone would not bound the memory.
+	// maxDecoded bounds the strings and integers a header's tags decode to in all, far past the files and
+	// dependencies of any real package. Each becomes a value of up to tens of bytes, so the store's size alone would
+	// not bound the memory.
 	maxDecoded = 1 << 21
 )
 
@@ -41,13 +42,13 @@ type header struct {
 	// raw is the header as the file holds it, what a signature of it covers.
 	raw []byte
 
-	// decoded marks the tags already read, decodedStrings and decodedBytes what their first reads took. A tag's
-	// strings each hold their own bytes of the store, so tags that decode to more bytes than the store has are
+	// decoded marks the tags already read, decodedValues and decodedBytes what their first reads took. A tag's
+	// values each hold their own bytes of the store, so tags that decode to more bytes than the store has are
 	// sharing one range, and over is set: a crafted file cannot multiply its store by pointing many tags at it.
-	decoded        map[uint32]bool
-	decodedStrings int
-	decodedBytes   int
-	over           bool
+	decoded       map[uint32]bool
+	decodedValues int
+	decodedBytes  int
+	over          bool
 }
 
 type entry struct {
@@ -122,29 +123,38 @@ func (h *header) strings(tag uint32) []string {
 			end++
 		}
 
-		if !seen {
-			h.decodedStrings++
-			h.decodedBytes += end - pos + 1
-			if h.decodedStrings > maxDecoded || h.decodedBytes > len(h.store) {
-				h.over = true
-
-				return nil
-			}
+		if !seen && !h.charge(1, end-pos+1) {
+			return nil
 		}
 
 		out = append(out, string(h.store[pos:end]))
 		pos = end + 1
 	}
 
-	if !seen {
-		if h.decoded == nil {
-			h.decoded = map[uint32]bool{}
-		}
-
-		h.decoded[tag] = true
-	}
+	h.markDecoded(tag)
 
 	return out
+}
+
+// charge counts values and store bytes a first read of a tag decodes, and sets over once they pass the bounds.
+func (h *header) charge(values, bytes int) bool {
+	h.decodedValues += values
+	h.decodedBytes += bytes
+	if h.decodedValues > maxDecoded || h.decodedBytes > len(h.store) {
+		h.over = true
+
+		return false
+	}
+
+	return true
+}
+
+func (h *header) markDecoded(tag uint32) {
+	if h.decoded == nil {
+		h.decoded = map[uint32]bool{}
+	}
+
+	h.decoded[tag] = true
 }
 
 // str is the first string of a tag, empty for none. An i18n string's first is its C locale one.
@@ -163,7 +173,7 @@ func (h *header) ints(tag uint32) []int64 {
 		return nil
 	}
 
-	width := map[uint32]int{typeInt8: 1, typeInt16: 2, typeInt32: 4, typeInt64: 8}[e.typ]
+	width := intWidth(e.typ)
 	if width == 0 {
 		return nil
 	}
@@ -171,6 +181,15 @@ func (h *header) ints(tag uint32) []int64 {
 	start := int(e.offset)
 	if start < 0 || int64(start)+int64(width)*int64(e.count) > int64(len(h.store)) {
 		return nil
+	}
+
+	// Charged like strings, so tags sharing one range cannot each allocate eight bytes per value of it.
+	if !h.decoded[tag] {
+		if !h.charge(int(e.count), width*int(e.count)) {
+			return nil
+		}
+
+		h.markDecoded(tag)
 	}
 
 	out := make([]int64, e.count)
@@ -189,6 +208,22 @@ func (h *header) ints(tag uint32) []int64 {
 	}
 
 	return out
+}
+
+// intWidth is the bytes one value of an integer type takes, 0 for a type that is not an integer.
+func intWidth(typ uint32) int {
+	switch typ {
+	case typeInt8:
+		return 1
+	case typeInt16:
+		return 2
+	case typeInt32:
+		return 4
+	case typeInt64:
+		return 8
+	default:
+		return 0
+	}
 }
 
 // int is the first value of an integer tag, and whether the header has it.

@@ -20,9 +20,6 @@ import (
 	webhookmodel "github.com/yousysadmin/pkgyard/internal/models/webhook"
 )
 
-// secretBytes is the randomness of a webhook secret.
-const secretBytes = 32
-
 // shownDeliveries is how many deliveries a webhook's page lists.
 const shownDeliveries = 50
 
@@ -39,9 +36,9 @@ func (h *Handler) List(c fiber.Ctx) error {
 
 // Create makes a webhook in the request's project, answering its secret this once.
 func (h *Handler) Create(c fiber.Ctx) error {
-	rc := domain.GetRequestContext(c)
-	if rc.ProjectID() == "" {
-		return response.BadRequest(c, "a webhook is made in a project, choose one first")
+	rc, err := domain.InProject(c, "a webhook is made in a project")
+	if err != nil {
+		return err
 	}
 
 	in, ok, resp := validation.Bind[createInput](c)
@@ -54,7 +51,6 @@ func (h *Handler) Create(c fiber.Ctx) error {
 		w.Active = *in.Active
 	}
 
-	var err error
 	if w.URL, err = checkURL(in.URL); err != nil {
 		return response.BadRequest(c, err.Error())
 	}
@@ -236,22 +232,12 @@ func (h *Handler) Redeliver(c fiber.Ctx) error {
 
 // load resolves :webhook, by id or name in the request's project, by id alone to one looking at every project.
 func (h *Handler) load(c fiber.Ctx) (*webhookmodel.Webhook, error) {
-	rc := domain.GetRequestContext(c)
-	ref := c.Params("webhook")
+	return domain.LoadRef(c, "webhook", c.Params("webhook"), h.Runtime.Store.Webhook.Find,
+		func(ctx context.Context, id string) (*webhookmodel.Webhook, error) {
+			w, _, err := h.Runtime.Store.Webhook.Get(ctx, id)
 
-	return domain.LoadWhere(c, "webhook not found", func(ctx context.Context) (*webhookmodel.Webhook, error) {
-		if rc.ProjectID() != "" {
-			return h.Runtime.Store.Webhook.Find(ctx, rc.ProjectID(), ref)
-		}
-
-		if !ids.Valid(ref) {
-			return nil, nil
-		}
-
-		w, _, err := h.Runtime.Store.Webhook.Get(ctx, ref)
-
-		return w, err
-	}, func(*webhookmodel.Webhook) bool { return true })
+			return w, err
+		})
 }
 
 func (h *Handler) loadDelivery(c fiber.Ctx) (*webhookmodel.Webhook, *webhookmodel.Delivery, error) {
@@ -260,13 +246,13 @@ func (h *Handler) loadDelivery(c fiber.Ctx) (*webhookmodel.Webhook, *webhookmode
 		return nil, nil, err
 	}
 
-	del, err := domain.LoadWhere(c, "delivery not found", func(ctx context.Context) (*webhookmodel.Delivery, error) {
+	del, err := domain.Load(c, "delivery", func(ctx context.Context) (*webhookmodel.Delivery, error) {
 		if !ids.Valid(c.Params("delivery")) {
 			return nil, nil
 		}
 
 		return h.Runtime.Store.Webhook.Delivery(ctx, w.ID, c.Params("delivery"))
-	}, func(*webhookmodel.Delivery) bool { return true })
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -298,7 +284,7 @@ func (h *Handler) setRepo(c fiber.Ctx, w *webhookmodel.Webhook, ref string) erro
 
 // newSecret makes a webhook secret and seals it for the database.
 func (h *Handler) newSecret() (secret, sealed string, err error) {
-	secret = webhookmodel.SecretPrefix + crypto.RandomToken(secretBytes)
+	secret = crypto.NewSecret(webhookmodel.SecretPrefix)
 	sealed, err = h.Runtime.Crypto.Encrypt(secret)
 
 	return secret, sealed, err

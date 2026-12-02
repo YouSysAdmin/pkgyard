@@ -36,14 +36,16 @@ func New(rt *env.Runtime) *Server {
 		// from it, every other route reads it whole through boundBody.
 		BodyLimit:         bufferedBody,
 		StreamRequestBody: true,
-		ReadTimeout:       2 * time.Minute,
-		WriteTimeout:      2 * time.Minute,
-		IdleTimeout:       75 * time.Second,
-		ReadBufferSize:    8 * 1024,
-		ErrorHandler:      errorHandler,
-		JSONEncoder:       func(v any) ([]byte, error) { return response.Marshal(v) },
-		JSONDecoder:       func(data []byte, v any) error { return response.Unmarshal(data, v) },
-		AppName:           "pkgyard",
+		ReadTimeout:       rt.Config.Server.ReadTimeout,
+		// fasthttp sets the write deadline once per response, so it bounds a whole download or event stream:
+		// the same bound as an upload, and an event stream the browser reopens.
+		WriteTimeout:   rt.Config.Server.ReadTimeout,
+		IdleTimeout:    75 * time.Second,
+		ReadBufferSize: 8 * 1024,
+		ErrorHandler:   errorHandler,
+		JSONEncoder:    response.Marshal,
+		JSONDecoder:    response.Unmarshal,
+		AppName:        "pkgyard",
 
 		// Behind a load balancer the client is in its header, but only a listed proxy is believed.
 		TrustProxy:       len(rt.Config.Server.TrustedProxies) > 0,
@@ -171,7 +173,8 @@ func boundBody(c fiber.Ctx) error {
 
 // isUpload is a package upload, POST /api/v1/repos/<repo>/packages, which spools its body itself.
 func isUpload(c fiber.Ctx) bool {
-	parts := strings.Split(strings.Trim(c.Path(), "/"), "/")
+	// Fiber routes without case, so the literal segments are compared the same way.
+	parts := strings.Split(strings.Trim(strings.ToLower(c.Path()), "/"), "/")
 
 	// npm publish, its tarball in the JSON body, is read by the npm handler under its own limit. Which repository
 	// is an npm one is not known here, any write under /r is left to the handler that takes it.

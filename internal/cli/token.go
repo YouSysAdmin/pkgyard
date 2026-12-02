@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"cmp"
+
 	"github.com/spf13/cobra"
 
 	"github.com/yousysadmin/pkgyard/internal/cli/usage"
@@ -51,7 +53,7 @@ func newTokenListCmd(f *remoteFlags) *cobra.Command {
 					expires = t.ExpiresAt.Local().Format("2006-01-02")
 				}
 
-				rows = append(rows, []string{t.Name, string(t.Permission), dash(t.Repo), expires, ago(t.LastUsedAt)})
+				rows = append(rows, []string{t.Name, string(t.Permission), cmp.Or(t.Repo, "-"), expires, ago(t.LastUsedAt)})
 			}
 
 			table(cmd.OutOrStdout(), []string{"NAME", "PERMISSION", "REPO", "EXPIRES", "LAST USED"}, rows)

@@ -7,10 +7,10 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"net/http"
 	"path"
 	"strconv"
 	"strings"
-	"sync"
 
 	"github.com/yousysadmin/pkgyard/internal/core/env"
 	mirrormodel "github.com/yousysadmin/pkgyard/internal/models/mirror"
@@ -32,14 +32,8 @@ type Listed struct {
 // listingMax bounds what an index is read to, decompressed.
 const listingMax = 1 << 30
 
-// listingCache keeps the last indexes read, by format and blob, an index named by its digest never changing.
-var listingCache = struct {
-	sync.Mutex
-	order []string
-	lists map[string][]Listed
-}{lists: map[string][]Listed{}}
-
-const listingCacheSize = 16
+// listings keeps the last indexes read, by format and blob, an index named by its digest never changing.
+var listings = newLRU[[]Listed](16)
 
 // Listing reads what an OS mirror's upstream offers out of the indexes the mirror keeps: apt's Packages of each dist
 // its Release lists, rpm's primary, pacman's databases, APKINDEX. Nothing is fetched, an index not kept yet lists
@@ -70,7 +64,8 @@ func Listing(ctx context.Context, rt *env.Runtime, repoID, format string) ([]Lis
 
 		for _, r := range repomds {
 			dir := strings.TrimSuffix(r.Path, "repodata/repomd.xml")
-			href := primaryOf(readEntry(ctx, rt, r, releaseMax))
+			repomd, _ := readEntry(ctx, rt, r, releaseMax)
+			href := primaryOf(repomd)
 			if href == "" {
 				continue
 			}
@@ -80,7 +75,7 @@ func Listing(ctx context.Context, rt *env.Runtime, repoID, format string) ([]Lis
 				return nil, err
 			}
 
-			if e != nil && e.Status == 200 {
+			if e != nil && e.Status == http.StatusOK {
 				indexes = append(indexes, index{e, strings.TrimSuffix(dir, "/"), dir})
 			}
 		}
@@ -126,57 +121,35 @@ func Listing(ctx context.Context, rt *env.Runtime, repoID, format string) ([]Lis
 
 // listed reads one index, from the cache of those read when it was read before.
 func listed(ctx context.Context, rt *env.Runtime, format string, e *mirrormodel.Entry) ([]Listed, error) {
-	key := format + "/" + e.BlobHash
-	listingCache.Lock()
-	list, ok := listingCache.lists[key]
-	listingCache.Unlock()
-	if ok {
-		return list, nil
-	}
-
-	rc, _, err := rt.Blob.Open(ctx, e.BlobHash)
-	if err != nil {
-		return nil, err
-	}
-
-	defer func() { _ = rc.Close() }()
-
-	plain, err := pkgformat.Decompress(rc)
-	if err != nil {
-		return nil, err
-	}
-
-	defer func() { _ = plain.Close() }()
-
-	r := io.LimitReader(plain, listingMax)
-	switch format {
-	case "apt":
-		list, err = readPackages(r)
-	case "rpm":
-		list, err = readPrimary(r)
-	case "arch":
-		list, err = readPacmanDB(r)
-	case "apk":
-		list, err = readAPKIndex(r)
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	listingCache.Lock()
-	if _, seen := listingCache.lists[key]; !seen {
-		listingCache.order = append(listingCache.order, key)
-		if len(listingCache.order) > listingCacheSize {
-			delete(listingCache.lists, listingCache.order[0])
-			listingCache.order = listingCache.order[1:]
+	return listings.do(format+"/"+e.BlobHash, func() ([]Listed, error) {
+		rc, _, err := rt.Blob.Open(ctx, e.BlobHash)
+		if err != nil {
+			return nil, err
 		}
-	}
 
-	listingCache.lists[key] = list
-	listingCache.Unlock()
+		defer func() { _ = rc.Close() }()
 
-	return list, nil
+		plain, err := pkgformat.Decompress(rc)
+		if err != nil {
+			return nil, err
+		}
+
+		defer func() { _ = plain.Close() }()
+
+		r := io.LimitReader(plain, listingMax)
+		switch format {
+		case "apt":
+			return readPackages(r)
+		case "rpm":
+			return readPrimary(r)
+		case "arch":
+			return readPacmanDB(r)
+		case "apk":
+			return readAPKIndex(r)
+		}
+
+		return nil, nil
+	})
 }
 
 // aptIndex is a Packages file of a dist the mirror keeps and the target it is, dist/component/arch.
@@ -205,7 +178,8 @@ func aptPackagesFiles(ctx context.Context, rt *env.Runtime, entries []*mirrormod
 		}
 
 		dist := strings.TrimSuffix(strings.TrimPrefix(dir, "dists/"), "/")
-		hashes := releaseHashes(readEntry(ctx, rt, e, releaseMax), "SHA256")
+		release, _ := readEntry(ctx, rt, e, releaseMax)
+		hashes := releaseHashes(release, "SHA256")
 		seen := map[string]bool{}
 		for _, ext := range []string{".xz", ".gz", ""} {
 			for listed, digest := range hashes {
@@ -230,21 +204,16 @@ func aptPackagesFiles(ctx context.Context, rt *env.Runtime, entries []*mirrormod
 	return out
 }
 
-// readEntry reads a kept file whole, up to max, nil when it cannot.
-func readEntry(ctx context.Context, rt *env.Runtime, e *mirrormodel.Entry, max int64) []byte {
+// readEntry reads a kept file whole, up to max.
+func readEntry(ctx context.Context, rt *env.Runtime, e *mirrormodel.Entry, max int64) ([]byte, error) {
 	rc, _, err := rt.Blob.Open(ctx, e.BlobHash)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 
 	defer func() { _ = rc.Close() }()
 
-	body, err := io.ReadAll(io.LimitReader(rc, max))
-	if err != nil {
-		return nil
-	}
-
-	return body
+	return io.ReadAll(io.LimitReader(rc, max))
 }
 
 // readPackages reads an apt Packages file, its paragraphs' Package, Version, Architecture, Filename and Size.
