@@ -111,7 +111,7 @@ func (h *Handler) project(c fiber.Ctx, req Request, raw string) error {
 
 	files, err := h.files(c.Context(), req, name)
 	if errors.Is(err, mirror.ErrUpstream) {
-		return text(c, fiber.StatusBadGateway, err.Error())
+		return text(c, fiber.StatusBadGateway, h.Mirror.Failed("simple/"+name+"/", err))
 	}
 
 	if err != nil {

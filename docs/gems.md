@@ -50,11 +50,15 @@ with their ETag and Repr-Digest so Bundler appends to its copy and checks it.
 
 ## Installing with gem
 
-`gem install --source` adds the source to rubygems.org, the gem coming from it and its dependencies from either. gem
-keeps no credentials of its own, so a private source carries a read token as the password in its address:
+gem picks the newest version of a gem across all its sources, so `gem install --source` alone, which adds the source
+to rubygems.org, installs a gem of the same name somebody pushed to rubygems.org with a higher version. The step
+clears the other sources first, the gem then coming from this source alone. Its dependencies are not found there
+unless it holds them, install them first, or use Bundler, whose `source ... do` block pins the gem alone. gem keeps no
+credentials of its own, so a private source carries a read token as the password in its address:
 
 ```sh
-gem install acme-billing --source https://token:pkgyard_at_...@pkgs.example.com/r/acme/acme-gems/
+gem install rack
+gem install acme-billing --clear-sources --source https://token:pkgyard_at_...@pkgs.example.com/r/acme/acme-gems/
 ```
 
 Past the compact index gem asks for each version's specification in Ruby's Marshal format,

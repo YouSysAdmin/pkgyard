@@ -56,8 +56,16 @@ func retain(ctx context.Context, rt *env.Runtime, repoID string, keep int, prote
 			continue
 		}
 
-		if _, err := st.DeleteTag(ctx, repoID, t.Image, t.Tag); err != nil {
+		// A tag pushed again since it was read is kept, and what it points at with it.
+		gone, err := st.PruneTag(ctx, repoID, t)
+		if err != nil {
 			return dropped, err
+		}
+
+		if !gone {
+			tagged[t.Image+"\x00"+t.Digest] = true
+
+			continue
 		}
 
 		dropped++
@@ -73,11 +81,14 @@ func retain(ctx context.Context, rt *env.Runtime, repoID string, keep int, prote
 			continue
 		}
 
-		if _, err := st.DeleteManifest(ctx, repoID, m.Image, m.Digest); err != nil {
+		gone, err := st.PruneManifest(ctx, repoID, m.Image, m.Digest, now.Add(-untaggedGrace))
+		if err != nil {
 			return dropped, err
 		}
 
-		dropped++
+		if gone {
+			dropped++
+		}
 	}
 
 	return dropped, nil

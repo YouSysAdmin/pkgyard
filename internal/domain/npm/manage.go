@@ -362,7 +362,7 @@ func (h *Handler) audit(c fiber.Ctx, req Request) error {
 	resp, err := h.Mirror.Forward(c.Context(), up, fiber.MethodPost, "-/npm/v1/security/advisories/bulk",
 		bytes.NewReader(out), map[string]string{"Content-Type": fiber.MIMEApplicationJSON, "Accept": c.Get(fiber.HeaderAccept)})
 	if err != nil {
-		return response.Coded(c, fiber.StatusBadGateway, fmt.Sprintf("the upstream did not answer: %v", err))
+		return response.Coded(c, fiber.StatusBadGateway, h.Mirror.Failed("-/npm/v1/security/advisories/bulk", err))
 	}
 
 	defer func() { _ = resp.Body.Close() }()

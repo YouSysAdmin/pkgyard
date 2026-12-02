@@ -156,7 +156,7 @@ func checkTarget(ctx context.Context, host string) error {
 		host = mapped
 	}
 
-	if netproxy.Metadata(host) {
+	if netproxy.Metadata(host) || isLocalhost(host) {
 		return fmt.Errorf("%s: %w", host, ErrPrivate)
 	}
 
@@ -189,6 +189,15 @@ func checkTarget(ctx context.Context, host string) error {
 	}
 
 	return nil
+}
+
+// isLocalhost reports a name that is loopback whatever DNS says (RFC 6761): localhost and the names under it, with
+// or without the root's dot. Go's own resolver finds "localhost." neither in /etc/hosts nor in DNS, and a name
+// that does not resolve here is handed to the proxy, which may read it as its own loopback.
+func isLocalhost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+
+	return h == "localhost" || strings.HasSuffix(h, ".localhost")
 }
 
 func isASCII(s string) bool {

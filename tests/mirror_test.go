@@ -197,7 +197,7 @@ func TestGemMirror(t *testing.T) {
 		e, err := st.Mirror.Entry(t.Context(), outRepoID(out), "gem", path)
 		must(t, err)
 		e.ExpiresAt = time.Now().Add(-time.Minute)
-		must(t, st.Mirror.PutEntry(t.Context(), e))
+		must(t, st.Mirror.PutEntry(t.Context(), e, ""))
 	}
 
 	expire("versions")
@@ -311,8 +311,9 @@ func TestMirrorRefusesPrivateUpstream(t *testing.T) {
 
 	_, _ = a.call("POST", "/api/v1/repos", tok, p.ID, map[string]any{"name": "gems", "type": "gem", "visibility": "public",
 		"upstream": upstream.URL})
+	// Refused, the reason logged: the answer names neither the address nor why.
 	if code, body := send(t, srv, "GET", "/r/"+p.Name+"/gems/versions", nil, nil); code != http.StatusBadGateway ||
-		!strings.Contains(string(body), "not public") {
+		strings.Contains(string(body), upstream.URL) {
 		t.Errorf("a loopback upstream: %d %s", code, body)
 	}
 }
@@ -339,7 +340,7 @@ func TestMirrorPackageCount(t *testing.T) {
 	put := func(format, path string, status int) {
 		t.Helper()
 		must(t, st.Mirror.PutEntry(t.Context(), &mirrormodel.Entry{RepoID: id, Format: format, Path: path,
-			Status: status, Size: 10, FetchedAt: now, ExpiresAt: now, LastAccessAt: now}))
+			Status: status, Size: 10, FetchedAt: now, ExpiresAt: now, LastAccessAt: now}, ""))
 	}
 
 	for _, path := range []string{"gems/rack-3.1.8.gem", "gems/rack-3.1.7.gem"} {
@@ -379,3 +380,80 @@ func TestMirrorPackageCount(t *testing.T) {
 }
 
 func outRepoID(out map[string]any) string { return out["repo"].(map[string]any)["id"].(string) }
+
+// A fetch from the old upstream that ends after the upstream changed or went leaves nothing cached: the next request
+// asks the new upstream, and a repository whose upstream went holds nothing that keeps it from taking another.
+func TestMirrorFetchOutlivesUpstreamChange(t *testing.T) {
+	_, st := dbtest.Open(t)
+	rt := testRuntime(st)
+	rt.Config.Mirror.UpstreamTimeout, rt.Config.Mirror.DownloadTimeout, rt.Config.Mirror.AllowPrivate = 5*time.Second,
+		time.Minute, true
+	store, err := blob.NewFS(t.TempDir())
+	must(t, err)
+	rt.Blob = store
+	srv := server.New(rt)
+	a := projectClient{t: t, srv: srv}
+	p := newProject(t, st, "outlive")
+	tok := member(t, st, a, p, permission.All)
+
+	started, release := make(chan struct{}, 4), make(chan struct{})
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		started <- struct{}{}
+		<-release
+		_, _ = w.Write([]byte("STALE-FROM-OLD"))
+	}))
+	defer old.Close()
+
+	var asked atomic.Int32
+	fresh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		_, _ = w.Write([]byte("FROM-NEW"))
+	}))
+	defer fresh.Close()
+
+	gem := "/r/" + p.Name + "/gems/gems/rack-1.0.0.gem"
+	for _, change := range []string{fresh.URL + "/", ""} {
+		code, out := a.call("POST", "/api/v1/repos", tok, p.ID, map[string]any{"name": "gems", "type": "gem",
+			"visibility": "public", "upstream": old.URL + "/"})
+		if code != http.StatusCreated {
+			t.Fatalf("create: %d %v", code, out)
+		}
+
+		repoID := outRepoID(out)
+		done := make(chan int)
+		go func() {
+			code, _ := send(t, srv, "GET", gem, nil, nil)
+			done <- code
+		}()
+
+		<-started
+		if code, out := a.call("PATCH", "/api/v1/repos/gems", tok, p.ID, map[string]any{"upstream": change}); code != http.StatusOK {
+			t.Fatalf("change to %q: %d %v", change, code, out)
+		}
+
+		release <- struct{}{}
+		<-done
+
+		if e, err := st.Mirror.Entry(t.Context(), repoID, "gem", "gems/rack-1.0.0.gem"); err != nil || e != nil {
+			t.Errorf("after a change to %q the old upstream's fetch is cached: %+v %v", change, e, err)
+		}
+
+		if change == "" {
+			if code, out := a.call("PATCH", "/api/v1/repos/gems", tok, p.ID, map[string]any{"upstream": fresh.URL + "/"}); code != http.StatusOK {
+				t.Errorf("another upstream after one went: %d %v", code, out)
+			}
+		}
+
+		if code, body := send(t, srv, "GET", gem, nil, nil); code != http.StatusOK || string(body) != "FROM-NEW" {
+			t.Errorf("after a change to %q: %d %s", change, code, body)
+		}
+
+		if code, out := a.call("DELETE", "/api/v1/repos/gems", tok, p.ID, nil); code != http.StatusOK && code != http.StatusNoContent {
+			t.Fatalf("delete: %d %v", code, out)
+		}
+	}
+
+	if asked.Load() != 2 {
+		t.Errorf("the new upstream was asked %d times", asked.Load())
+	}
+}

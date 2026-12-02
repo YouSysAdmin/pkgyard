@@ -94,6 +94,7 @@ func (h *Handler) Promote(c fiber.Ctx) error {
 		return response.BadRequest(c, err.Error())
 	}
 
+	in.From, in.To = strings.TrimSpace(in.From), strings.TrimSpace(in.To)
 	if in.From == in.To {
 		return response.BadRequest(c, "from and to are the same dist")
 	}
@@ -116,6 +117,11 @@ func (h *Handler) Promote(c fiber.Ctx) error {
 func (h *Handler) promote(c fiber.Ctx, r *repomodel.Repo, f pkgformat.Format, from, to string, names []string,
 	replace bool,
 ) (*PromoteResponse, error) {
+	// The frozen check, the copies and the publish name the dist as stored, never another spelling of it.
+	if !pkgformat.ValidWord(to) {
+		return nil, response.BadRequest(c, fmt.Sprintf("dist %q is not a word of letters, digits and . _ + -", to))
+	}
+
 	ctx := c.Context()
 	st := h.Runtime.Store.Package
 	if frozen, err := st.Snapshot(ctx, r.ID, f.Name(), to); err != nil || frozen != nil {

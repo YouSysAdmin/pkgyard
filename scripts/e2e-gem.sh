@@ -78,8 +78,9 @@ in_container "$image" "
   echo installed the private gem with Bundler
 " -v "$PWD/internal/domain/gem/testdata:/fixtures:ro"
 
-say "gem install from the private source, its dependency from rubygems.org"
+say "gem install from the private source alone, its dependency installed before from rubygems.org"
 in_container "$image" "
+  gem install rack
   $("$cli" repo setup acme-gems --token "$reader" | grep '^gem install' | sed 's#<gem>#hello-pkgyard#')
   ruby -e 'require \"hello_pkgyard\"; puts HelloPkgyard.hi' | grep -qx 'hello from a private gem'
   gem list rack | grep -q '^rack '

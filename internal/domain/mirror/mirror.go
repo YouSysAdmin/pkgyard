@@ -128,7 +128,7 @@ func (m *Mirror) ServeFrom(c fiber.Ctx, up *mirrormodel.Upstream, path string, p
 	}
 
 	if errors.Is(err, ErrUpstream) {
-		return response.Coded(c, fiber.StatusBadGateway, err.Error())
+		return response.Coded(c, fiber.StatusBadGateway, m.Failed(path, err))
 	}
 
 	if err != nil {
@@ -140,6 +140,20 @@ func (m *Mirror) ServeFrom(c fiber.Ctx, up *mirrormodel.Upstream, path string, p
 
 // ErrUpstream is a path the upstream did not answer for and nothing is cached of.
 var ErrUpstream = errors.New("the upstream did not answer")
+
+// Failed is what a client is told of a fetch from the upstream that failed: the kind of failure alone. The upstream's
+// address and what the transport said are logged, an address may carry a token.
+func (m *Mirror) Failed(path string, err error) string {
+	if m.rt != nil {
+		m.rt.Log.Warn("mirror upstream failed", "path", path, "err", err)
+	}
+
+	if errors.Is(err, ErrNotVerified) {
+		return ErrNotVerified.Error()
+	}
+
+	return ErrUpstream.Error()
+}
 
 // Get is what a path is: the cached entry while fresh, else the upstream's answer, else the stale entry while the
 // upstream fails. An upstream's 404 is an entry too, of that status. A path the policy does not allow is
@@ -306,7 +320,8 @@ var errFetchAborted = errors.New("the fetch ended without an answer")
 func (m *Mirror) refresh(ctx context.Context, up *mirrormodel.Upstream, policy Policy, path string,
 	cached *mirrormodel.Entry, target Target,
 ) (*mirrormodel.Entry, string, error) {
-	key := up.RepoID + "\x00" + up.Format + "\x00" + path
+	// The URL is in the key: a request after a change of upstream never joins a fetch from the old one.
+	key := up.RepoID + "\x00" + up.Format + "\x00" + up.URL + "\x00" + path
 	m.mu.Lock()
 	if f, ok := m.fetches[key]; ok {
 		m.mu.Unlock()
@@ -415,12 +430,12 @@ func (m *Mirror) get(ctx context.Context, up *mirrormodel.Upstream, policy Polic
 	case resp.StatusCode == http.StatusNotModified && cached != nil:
 		cached.FetchedAt, cached.ExpiresAt, cached.LastAccessAt = now, now.Add(ttl), now
 
-		return cached, "revalidated", m.rt.Store.Mirror.PutEntry(ctx, cached)
+		return cached, "revalidated", m.rt.Store.Mirror.PutEntry(ctx, cached, up.URL)
 	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
 		e := &mirrormodel.Entry{RepoID: up.RepoID, Format: up.Format, Path: path, Status: http.StatusNotFound,
 			FetchedAt: now, ExpiresAt: now.Add(missingFor), LastAccessAt: now}
 
-		return e, "miss", m.rt.Store.Mirror.PutEntry(ctx, e)
+		return e, "miss", m.rt.Store.Mirror.PutEntry(ctx, e, up.URL)
 	case resp.StatusCode != http.StatusOK:
 		return nil, "", fmt.Errorf("%s answered %d", target, resp.StatusCode)
 	}
@@ -452,7 +467,7 @@ func (m *Mirror) get(ctx context.Context, up *mirrormodel.Upstream, policy Polic
 		Size: size, Headers: headers, Immutable: policy.Immutable(path), FetchedAt: now, ExpiresAt: now.Add(ttl),
 		LastAccessAt: now}
 
-	return e, "miss", m.rt.Store.Mirror.PutEntry(ctx, e)
+	return e, "miss", m.rt.Store.Mirror.PutEntry(ctx, e, up.URL)
 }
 
 // SameOrigin reports the same scheme, host and port, the default port named or not.
@@ -604,7 +619,7 @@ func (m *Mirror) lost(c fiber.Ctx, e *mirrormodel.Entry, err error) error {
 	if errors.Is(err, blob.ErrNotFound) {
 		gone := *e
 		gone.ExpiresAt, gone.Immutable = time.Time{}, false
-		_ = m.rt.Store.Mirror.PutEntry(c.Context(), &gone)
+		_ = m.rt.Store.Mirror.PutEntry(c.Context(), &gone, "")
 
 		return response.Coded(c, fiber.StatusServiceUnavailable, "the cached file is gone, ask again")
 	}

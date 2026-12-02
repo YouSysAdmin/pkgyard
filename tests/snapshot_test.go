@@ -95,6 +95,19 @@ func TestPromoteAndSnapshots(t *testing.T) {
 		t.Errorf("a promote into the snapshot: %d", code)
 	}
 
+	// Another spelling of the snapshot is the snapshot, or no dist.
+	for _, to := range []string{"bookworm-2026.11 ", " bookworm-2026.11", "bookworm-2026.11\t"} {
+		if code, _ := a.raw("POST", "/api/v1/repos/stable/promote", tok, p.ID, map[string]any{"format": "apt",
+			"from": "testing", "to": to}); code != http.StatusConflict {
+			t.Errorf("a promote into the snapshot as %q: %d", to, code)
+		}
+	}
+
+	if code, _ := a.raw("POST", "/api/v1/repos/stable/promote", tok, p.ID, map[string]any{"format": "apt",
+		"from": "testing", "to": "bookworm 2026"}); code != http.StatusBadRequest {
+		t.Errorf("a promote into a dist that is no word: %d", code)
+	}
+
 	// Rolled back: bookworm holds what the snapshot does, the newer version removed.
 	code, out = a.call("POST", "/api/v1/repos/stable/promote", tok, p.ID, map[string]any{"format": "apt", "from": "bookworm-2026.11",
 		"to": "bookworm", "replace": true})

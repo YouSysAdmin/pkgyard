@@ -148,4 +148,34 @@ func TestOCIRetention(t *testing.T) {
 		!slices.Contains(manifests, sha(child)) {
 		t.Errorf("after a day: %v", manifests)
 	}
+
+	// What retention read may be older than the push it races: a tag pushed again or a manifest tagged since the
+	// read is kept, never deleted from the old view.
+	ctx := context.Background()
+	_, out = a.call("GET", "/api/v1/repos/images", tok, p.ID, nil)
+	repoID := fmt.Sprint(out["repo"].(map[string]any)["id"])
+	old := push("", "old")
+	read, err := st.OCI.TagList(ctx, repoID, nil)
+	must(t, err)
+	push("v3", "three again")
+	for _, tg := range read {
+		if tg.Tag == "v3" {
+			if gone, err := st.OCI.PruneTag(ctx, repoID, tg); err != nil || gone {
+				t.Errorf("a tag pushed again since it was read was deleted: %v", err)
+			}
+		}
+	}
+
+	if code := send("PUT", name+"/manifests/stable", old, "application/vnd.oci.image.manifest.v1+json"); code != http.StatusCreated {
+		t.Fatalf("tag the old manifest: %d", code)
+	}
+
+	digest := sha(old)[len("sha256:"):]
+	if gone, err := st.OCI.PruneManifest(ctx, repoID, "app", digest, time.Now().Add(48*time.Hour)); err != nil || gone {
+		t.Errorf("a manifest tagged since it was read was deleted: %v", err)
+	}
+
+	if gone, err := st.OCI.PruneManifest(ctx, repoID, "app", sha(child)[len("sha256:"):], time.Now().Add(48*time.Hour)); err != nil || gone {
+		t.Errorf("an index's child was deleted: %v", err)
+	}
 }

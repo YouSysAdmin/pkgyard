@@ -193,11 +193,14 @@ func (m *Mirror) FetchKey(ctx context.Context, up *mirrormodel.Upstream, rawURL 
 }
 
 // signed keeps what was signed again, databases apart as they are larger, by the keys that checked it, the key that
-// signed it and the upstream's files, so a busy index is not signed per request.
+// signed it and the upstream's files, so a busy index is not signed per request. Both are bounded by bytes too, an
+// upstream choosing how large its indexes are.
 var (
-	signed    = newLRU[[]byte](256)
-	databases = newLRU[[]byte](8)
+	signed    = newWeighedLRU(256, 64<<20, weighBytes)
+	databases = newWeighedLRU(8, 128<<20, weighBytes)
 )
+
+func weighBytes(b []byte) int64 { return int64(cap(b)) }
 
 // Resign answers a path a mirror signing again answers itself, the upstream's index checked against the keys it
 // signs with and signed by signer, name the repository's. An index the keys did not sign is a 502, nothing
@@ -212,9 +215,7 @@ func (m *Mirror) Resign(c fiber.Ctx, up *mirrormodel.Upstream, p string, public 
 	}
 
 	if errors.Is(err, ErrUpstream) || errors.Is(err, ErrNotVerified) {
-		m.rt.Log.Warn("mirror index not signed again", "path", p, "err", err)
-
-		return response.Coded(c, fiber.StatusBadGateway, err.Error())
+		return response.Coded(c, fiber.StatusBadGateway, m.Failed(p, err))
 	}
 
 	if err != nil {

@@ -86,6 +86,32 @@ func TestOSMirrorResign(t *testing.T) {
 		t.Fatalf("the mirror: %v", out)
 	}
 
+	// Whoever sets up a mirror that signs again chooses what a project key signs: repos:write alone is refused.
+	low := member(t, st, a, p, string(permission.Of(permission.ResourceRepos, permission.ActionRead)),
+		string(permission.Of(permission.ResourceRepos, permission.ActionWrite)))
+	for _, body := range []map[string]any{
+		{"name": "evil", "visibility": "public", "upstream": base, "upstream_format": "apt", "resign": true,
+			"upstream_key": upPublic},
+		{"name": "evil", "visibility": "public", "upstream": base, "upstream_format": "apt", "resign": true,
+			"upstream_key": upPublic, "signing_key": "default"},
+	} {
+		if code, out := a.call("POST", "/api/v1/repos", low, p.ID, body); code != http.StatusForbidden {
+			t.Errorf("a resigning mirror made with repos:write alone: %d %v", code, out)
+		}
+	}
+
+	for _, body := range []map[string]any{{"upstream_key": upPublic}, {"signing_key": "default"},
+		{"upstream": base}, {"resign": true}} {
+		if code, out := a.call("PATCH", "/api/v1/repos/kit", low, p.ID, body); code != http.StatusForbidden {
+			t.Errorf("%v on a resigning mirror with repos:write alone: %d %v", body, code, out)
+		}
+	}
+
+	if code, out := a.call("POST", "/api/v1/repos", low, p.ID, map[string]any{"name": "plain", "visibility": "public",
+		"upstream": base, "upstream_format": "apt"}); code != http.StatusCreated {
+		t.Errorf("a mirror that does not sign again, with repos:write: %d %v", code, out)
+	}
+
 	get := func(path string) (int, []byte) {
 		t.Helper()
 		resp, err := srv.App().Test(httptest.NewRequest("GET", "/r/"+p.Name+"/kit/"+path, nil))

@@ -462,6 +462,12 @@ func (h *Handler) Update(c fiber.Ctx) error {
 
 	rekey := false
 	if in.SigningKey != nil {
+		if osUp != nil {
+			if err := needKeys(c); err != nil {
+				return err
+			}
+		}
+
 		key, err := h.keyIn(c, r.ProjectID, *in.SigningKey)
 		if err != nil {
 			return err
@@ -888,6 +894,11 @@ func (h *Handler) resignKey(c fiber.Ctx, r *repomodel.Repo, p *upstreamPlan, ref
 		return nil
 	}
 
+	// What the upstream serves is signed with a project key, so who sets it up needs authority over the keys.
+	if err := needKeys(c); err != nil {
+		return err
+	}
+
 	var key *keymodel.Key
 	var err error
 	switch {
@@ -912,6 +923,16 @@ func (h *Handler) resignKey(c fiber.Ctx, r *repomodel.Repo, p *upstreamPlan, ref
 	r.SigningKeyID, r.SigningKey, r.SigningKeyFingerprint = key.ID, key.Name, key.Fingerprint
 
 	return nil
+}
+
+// needKeys refuses a caller who cannot write the project's signing keys: a mirror that signs its upstream's indexes
+// again gets whatever its upstream and the keys it trusts there serve signed with a key of the project.
+func needKeys(c fiber.Ctx) error {
+	if domain.GetRequestContext(c).Can(permission.ResourceKeys, permission.ActionWrite) {
+		return nil
+	}
+
+	return response.Forbidden(c, "a mirror that signs its upstream's indexes again is set up with keys:write")
 }
 
 // applyUpstream writes a plan of planUpstream.

@@ -9,8 +9,10 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/yousysadmin/pkgyard/internal/core/env"
 	mirrormodel "github.com/yousysadmin/pkgyard/internal/models/mirror"
@@ -29,16 +31,55 @@ type Listed struct {
 	Size    int64
 }
 
-// listingMax bounds what an index is read to, decompressed.
-const listingMax = 1 << 30
+const (
+	// listingMax bounds what an index is read to, decompressed.
+	listingMax = 256 << 20
 
-// listings keeps the last indexes read, by format and blob, an index named by its digest never changing.
-var listings = newLRU[[]Listed](16)
+	// listingMaxEntries bounds the packages read out of one index, past it the index lists nothing.
+	listingMaxEntries = 1 << 18
+
+	// listingMaxTotal bounds the packages a listing holds across the indexes of a mirror.
+	listingMaxTotal = 1 << 20
+
+	// listingsWeight bounds what the listings kept weigh in all.
+	listingsWeight = 256 << 20
+)
+
+// errTooManyListed is an index listing more packages than listingMaxEntries.
+var errTooManyListed = errors.New("the index lists too many packages")
+
+var (
+	// listings keeps the last indexes read, by format and blob, an index named by its digest never changing.
+	listings = newWeighedLRU(16, listingsWeight, weighListed)
+
+	// merged keeps the last listings of whole mirrors, sorted, by format and the blobs of their indexes.
+	merged = newWeighedLRU(16, listingsWeight, weighListed)
+)
+
+// weighListed is about what a list holds in memory.
+func weighListed(list []Listed) int64 {
+	n := int64(cap(list)) * int64(unsafe.Sizeof(Listed{}))
+	for _, l := range list {
+		n += int64(len(l.Name) + len(l.Version) + len(l.Arch) + len(l.Target) + len(l.Path))
+	}
+
+	return n
+}
+
+// appendListed adds a package to what an index lists, refused past listingMaxEntries.
+func appendListed(out []Listed, l Listed) ([]Listed, error) {
+	if len(out) >= listingMaxEntries {
+		return out, errTooManyListed
+	}
+
+	return append(out, l), nil
+}
 
 // Listing reads what an OS mirror's upstream offers out of the indexes the mirror keeps: apt's Packages of each dist
 // its Release lists, rpm's primary, pacman's databases, APKINDEX. Nothing is fetched, an index not kept yet lists
-// nothing.
-func Listing(ctx context.Context, rt *env.Runtime, repoID, format string) ([]Listed, error) {
+// nothing. The list is sorted by compare and shared between callers, read only.
+func Listing(ctx context.Context, rt *env.Runtime, repoID, format string, compare func(a, b Listed) int) ([]Listed,
+	error) {
 	type index struct {
 		entry  *mirrormodel.Entry
 		target string
@@ -103,20 +144,34 @@ func Listing(ctx context.Context, rt *env.Runtime, repoID, format string) ([]Lis
 		return nil, nil
 	}
 
-	var out []Listed
+	var key strings.Builder
+	key.WriteString(format)
 	for _, ix := range indexes {
-		list, err := listed(ctx, rt, format, ix.entry)
-		if err != nil {
-			continue
-		}
-
-		for _, l := range list {
-			l.Target, l.Path = ix.target, ix.dir+l.Path
-			out = append(out, l)
-		}
+		key.WriteString("/" + ix.entry.BlobHash + ":" + ix.target + ":" + ix.dir)
 	}
 
-	return out, nil
+	return merged.do(key.String(), func() ([]Listed, error) {
+		var out []Listed
+		for _, ix := range indexes {
+			list, err := listed(ctx, rt, format, ix.entry)
+			if err != nil {
+				continue
+			}
+
+			for _, l := range list {
+				if len(out) >= listingMaxTotal {
+					break
+				}
+
+				l.Target, l.Path = ix.target, ix.dir+l.Path
+				out = append(out, l)
+			}
+		}
+
+		slices.SortFunc(out, compare)
+
+		return slices.Clip(out), nil
+	})
 }
 
 // listed reads one index, from the cache of those read when it was read before.
@@ -220,12 +275,15 @@ func readEntry(ctx context.Context, rt *env.Runtime, e *mirrormodel.Entry, max i
 func readPackages(r io.Reader) ([]Listed, error) {
 	var out []Listed
 	var cur Listed
-	flush := func() {
+	flush := func() error {
+		var err error
 		if cur.Name != "" && cur.Path != "" {
-			out = append(out, cur)
+			out, err = appendListed(out, cur)
 		}
 
 		cur = Listed{}
+
+		return err
 	}
 
 	br := bufio.NewReaderSize(r, 64<<10)
@@ -233,7 +291,9 @@ func readPackages(r io.Reader) ([]Listed, error) {
 		line, err := br.ReadString('\n')
 		line = strings.TrimRight(line, "\r\n")
 		if strings.TrimSpace(line) == "" {
-			flush()
+			if err := flush(); err != nil {
+				return nil, err
+			}
 		} else if key, value, ok := strings.Cut(line, ":"); ok && line[0] != ' ' && line[0] != '\t' {
 			value = strings.TrimSpace(value)
 			switch key {
@@ -251,7 +311,9 @@ func readPackages(r io.Reader) ([]Listed, error) {
 		}
 
 		if errors.Is(err, io.EOF) {
-			flush()
+			if err := flush(); err != nil {
+				return nil, err
+			}
 
 			return out, nil
 		}
@@ -328,8 +390,10 @@ func readPrimary(r io.Reader) ([]Listed, error) {
 			version = p.Version.Epoch + ":" + version
 		}
 
-		out = append(out, Listed{Name: p.Name, Version: version, Arch: p.Arch, Path: p.Location.Href,
-			Size: p.Size.Package})
+		if out, err = appendListed(out, Listed{Name: p.Name, Version: version, Arch: p.Arch, Path: p.Location.Href,
+			Size: p.Size.Package}); err != nil {
+			return nil, err
+		}
 	}
 }
 
@@ -372,8 +436,10 @@ func readPacmanDB(r io.Reader) ([]Listed, error) {
 
 		size, _ := strconv.ParseInt(fields["CSIZE"], 10, 64)
 		if fields["NAME"] != "" && fields["FILENAME"] != "" {
-			out = append(out, Listed{Name: fields["NAME"], Version: fields["VERSION"], Arch: fields["ARCH"],
-				Path: fields["FILENAME"], Size: size})
+			if out, err = appendListed(out, Listed{Name: fields["NAME"], Version: fields["VERSION"],
+				Arch: fields["ARCH"], Path: fields["FILENAME"], Size: size}); err != nil {
+				return nil, err
+			}
 		}
 	}
 }
@@ -398,13 +464,16 @@ func readAPKIndex(r io.Reader) ([]Listed, error) {
 
 		var out []Listed
 		var cur Listed
-		flush := func() {
+		flush := func() error {
+			var err error
 			if cur.Name != "" && cur.Version != "" {
 				cur.Path = cur.Name + "-" + cur.Version + ".apk"
-				out = append(out, cur)
+				out, err = appendListed(out, cur)
 			}
 
 			cur = Listed{}
+
+			return err
 		}
 
 		sc := bufio.NewScanner(tr)
@@ -412,7 +481,9 @@ func readAPKIndex(r io.Reader) ([]Listed, error) {
 		for sc.Scan() {
 			line := sc.Text()
 			if line == "" {
-				flush()
+				if err := flush(); err != nil {
+					return nil, err
+				}
 
 				continue
 			}
@@ -434,7 +505,9 @@ func readAPKIndex(r io.Reader) ([]Listed, error) {
 			}
 		}
 
-		flush()
+		if err := flush(); err != nil {
+			return nil, err
+		}
 
 		return out, sc.Err()
 	}

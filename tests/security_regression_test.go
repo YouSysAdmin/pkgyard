@@ -192,6 +192,27 @@ func TestAuditSkipsAnonymousRepoWrites(t *testing.T) {
 		t.Fatalf("create: %d %v", code, out)
 	}
 
+	// npm ping answers reads alone, a write method on it is no ping and adds no row.
+	if code, out := a.call("POST", "/api/v1/repos", owner, p.ID, map[string]any{"name": "js", "type": "npm"}); code != http.StatusCreated {
+		t.Fatalf("create npm: %d %v", code, out)
+	}
+
+	before = count()
+	for _, m := range []string{"POST", "PUT", "DELETE", "PATCH"} {
+		if code, _ := send(t, srv, m, "/r/"+p.Name+"/js/-/ping", nil, nil); code == http.StatusOK {
+			t.Errorf("an anonymous %s of npm ping answered 200", m)
+		}
+	}
+
+	if n := count(); n != before {
+		t.Errorf("anonymous writes to npm ping were audited: %d rows", n-before)
+	}
+
+	if code, _ := send(t, srv, "GET", "/r/"+p.Name+"/js/-/ping", nil,
+		map[string]string{"Authorization": "Bearer " + owner}); code != http.StatusOK {
+		t.Errorf("npm ping: %d", code)
+	}
+
 	before = count()
 	_, _ = send(t, srv, "POST", "/r/"+p.Name+"/py/legacy/", bytes.NewReader([]byte("--x--\r\n")),
 		map[string]string{"Authorization": "Bearer " + owner, "Content-Type": "multipart/form-data; boundary=x"})
@@ -247,6 +268,71 @@ func TestRefreshKeepsToRepodata(t *testing.T) {
 	for path, n := range upstream.asked {
 		if strings.Contains(path, "outside") && n > 0 {
 			t.Errorf("the upstream was asked for %s", path)
+		}
+	}
+}
+
+// A write method tells a private repository apart from a missing one to no stranger: every type answers 401 as a
+// missing repository does.
+func TestPrivateRepoWriteAnswersAsMissing(t *testing.T) {
+	_, st := dbtest.Open(t)
+	srv := server.New(testRuntime(st))
+	a := projectClient{t: t, srv: srv}
+	p := newProject(t, st, "privwrite")
+	owner := member(t, st, a, p, permission.All)
+	for _, typ := range []string{"system", "npm", "pypi", "gem"} {
+		if code, out := a.call("POST", "/api/v1/repos", owner, p.ID, map[string]any{"name": "p-" + typ, "type": typ,
+			"visibility": "private"}); code != http.StatusCreated {
+			t.Fatalf("create %s: %d %v", typ, code, out)
+		}
+	}
+
+	paths := []string{"p-system/x", "p-npm/-/ping", "p-npm/left-pad", "p-pypi/legacy/", "p-gem/api/v1/gems", "missing/x"}
+	for _, path := range paths {
+		for _, m := range []string{"POST", "PUT", "DELETE"} {
+			for _, auth := range []map[string]string{nil, {"Authorization": "Bearer pkgyard_at_bogus"}} {
+				if code, _ := send(t, srv, m, "/r/"+p.Name+"/"+path, nil, auth); code != http.StatusUnauthorized {
+					t.Errorf("%s %s (%v): %d, a missing repository answers 401", m, path, auth != nil, code)
+				}
+			}
+		}
+	}
+}
+
+// A 502 says the upstream failed, never its address: one may carry a token in its path or query.
+func TestUpstreamFailureHidesAddress(t *testing.T) {
+	_, st := dbtest.Open(t)
+	rt := testRuntime(st)
+	rt.Config.Mirror.UpstreamTimeout, rt.Config.Mirror.AllowPrivate = 5*time.Second, true
+	store, err := blob.NewFS(t.TempDir())
+	must(t, err)
+	rt.Blob = store
+	srv := server.New(rt)
+	a := projectClient{t: t, srv: srv}
+	p := newProject(t, st, "echo")
+	owner := member(t, st, a, p, permission.All)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer upstream.Close()
+
+	for _, r := range []map[string]any{
+		{"name": "gq", "type": "gem", "upstream": upstream.URL + "/gems?token=QUERYSECRET"},
+		{"name": "np", "type": "npm", "upstream": upstream.URL + "/PATHSECRET/npm/"},
+		{"name": "py", "type": "pypi", "upstream": upstream.URL + "/PYSECRET/simple"},
+	} {
+		r["visibility"] = "public"
+		if code, out := a.call("POST", "/api/v1/repos", owner, p.ID, r); code != http.StatusCreated {
+			t.Fatalf("create %v: %d %v", r["name"], code, out)
+		}
+	}
+
+	for _, path := range []string{"gq/info/rails", "np/express", "py/simple/six/"} {
+		code, body := send(t, srv, "GET", "/r/"+p.Name+"/"+path, nil, nil)
+		if code != http.StatusBadGateway || strings.Contains(string(body), "SECRET") ||
+			strings.Contains(string(body), upstream.URL) {
+			t.Errorf("%s: %d %s", path, code, body)
 		}
 	}
 }

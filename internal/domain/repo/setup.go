@@ -647,9 +647,10 @@ func GemSteps(r *repomodel.Repo, url string) []SetupStep {
 		SetupStep{"Push a gem, a write token as the API key", fmt.Sprintf(
 			"GEM_HOST_API_KEY=%s gem push --host %s <gem>.gem", TokenPlaceholder, strings.TrimSuffix(url, "/"))},
 		SetupStep{"Install", "bundle install"},
-		// gem has no credentials of its own, a private source carries the token in its address.
-		SetupStep{"Or install with gem, the source added to rubygems.org", fmt.Sprintf(
-			"gem install <gem> --source %s", withToken(url, !r.Public()))},
+		// gem has no credentials of its own, a private source carries the token in its address. gem picks the newest
+		// version across its sources, so the source is the only one: a gem of the same name on rubygems.org never wins.
+		SetupStep{"Or install with gem, from this source alone, its dependencies installed before", fmt.Sprintf(
+			"gem install <gem> --clear-sources --source %s", withToken(url, !r.Public()))},
 	)
 }
 

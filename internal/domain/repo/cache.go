@@ -2,7 +2,6 @@ package repo
 
 import (
 	"cmp"
-	"slices"
 	"strings"
 	"time"
 
@@ -158,17 +157,29 @@ func (h *Handler) UpstreamPackages(c fiber.Ctx) error {
 		return response.BadRequest(c, "cached must be true or false")
 	}
 
-	all, err := mirror.Listing(c.Context(), h.Runtime, r.ID, format)
+	compare := strings.Compare
+	if f, ok := formats.Get(format); ok {
+		compare = f.CompareVersions
+	}
+
+	// Sorted once for every caller, shared and read only: filtered into a list of its own.
+	list, err := mirror.Listing(c.Context(), h.Runtime, r.ID, format, func(a, b mirror.Listed) int {
+		return cmp.Or(strings.Compare(a.Name, b.Name), compare(b.Version, a.Version), strings.Compare(a.Target,
+			b.Target), strings.Compare(a.Arch, b.Arch))
+	})
 	if err != nil {
 		return response.Internal(c, err)
 	}
 
-	q := strings.ToLower(strings.TrimSpace(c.Query("q")))
-	list := make([]mirror.Listed, 0, len(all))
-	for _, l := range all {
-		if q == "" || strings.Contains(strings.ToLower(l.Name), q) {
-			list = append(list, l)
+	if q := strings.ToLower(strings.TrimSpace(c.Query("q"))); q != "" {
+		var matched []mirror.Listed
+		for _, l := range list {
+			if strings.Contains(strings.ToLower(l.Name), q) {
+				matched = append(matched, l)
+			}
 		}
+
+		list = matched
 	}
 
 	var kept map[string]bool
@@ -178,18 +189,15 @@ func (h *Handler) UpstreamPackages(c fiber.Ctx) error {
 		}
 
 		want := cached == "true"
-		list = slices.DeleteFunc(list, func(l mirror.Listed) bool { return kept[l.Path] != want })
-	}
+		var matched []mirror.Listed
+		for _, l := range list {
+			if kept[l.Path] == want {
+				matched = append(matched, l)
+			}
+		}
 
-	compare := strings.Compare
-	if f, ok := formats.Get(format); ok {
-		compare = f.CompareVersions
+		list = matched
 	}
-
-	slices.SortFunc(list, func(a, b mirror.Listed) int {
-		return cmp.Or(strings.Compare(a.Name, b.Name), compare(b.Version, a.Version), strings.Compare(a.Target,
-			b.Target), strings.Compare(a.Arch, b.Arch))
-	})
 
 	pg := paging.Within(c, 500)
 	limit, offset := pg.Limit, pg.Offset

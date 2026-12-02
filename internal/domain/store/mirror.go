@@ -46,8 +46,9 @@ type MirrorStore interface {
 	Pin(ctx context.Context, repoID, format string, paths []string) error
 	Unpin(ctx context.Context, repoID, format string, prefixes []string) error
 
-	// PutEntry stores what was fetched for a path, in place of what it had.
-	PutEntry(ctx context.Context, e *mirrormodel.Entry) error
+	// PutEntry stores what was fetched for a path from the upstream at url, in place of what it had, nothing when
+	// the repository's upstream is no longer at url. An empty url stores it whatever the upstream.
+	PutEntry(ctx context.Context, e *mirrormodel.Entry, url string) error
 
 	// Touch records that a path was asked for at, when it was last recorded before then by more than an hour.
 	Touch(ctx context.Context, repoID, format, path string, at time.Time) error

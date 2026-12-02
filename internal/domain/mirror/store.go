@@ -70,6 +70,11 @@ func (s *Store) SetUpstream(ctx context.Context, u *mirrormodel.Upstream) error 
 	}
 
 	return s.InTx(ctx, func(tx *database.Tx) error {
+		// The row is locked first, a PutEntry of a fetch from the old URL waits for the change and stores nothing.
+		if err := lockUpstream(ctx, tx, u.RepoID, u.Format); err != nil {
+			return err
+		}
+
 		if _, err := tx.Exec(ctx, `
 			DELETE FROM upstream_cache c
 			USING repo_upstreams u
@@ -99,6 +104,10 @@ func (s *Store) SetUpstream(ctx context.Context, u *mirrormodel.Upstream) error 
 // DeleteUpstream removes a format's upstream and its cache.
 func (s *Store) DeleteUpstream(ctx context.Context, repoID, format string) error {
 	return s.InTx(ctx, func(tx *database.Tx) error {
+		if err := lockUpstream(ctx, tx, repoID, format); err != nil {
+			return err
+		}
+
 		if _, err := tx.Exec(ctx, `DELETE FROM upstream_cache WHERE repo_id = ? AND format = ?`, repoID, format); err != nil {
 			return err
 		}
@@ -107,6 +116,13 @@ func (s *Store) DeleteUpstream(ctx context.Context, repoID, format string) error
 
 		return err
 	})
+}
+
+// lockUpstream locks a format's upstream row for a change of it, PutEntry taking it shared.
+func lockUpstream(ctx context.Context, tx *database.Tx, repoID, format string) error {
+	_, err := tx.Exec(ctx, `SELECT 1 FROM repo_upstreams WHERE repo_id = ? AND format = ? FOR UPDATE`, repoID, format)
+
+	return err
 }
 
 const entrySelect = `SELECT repo_id, format, path, status, blob_hash, size, headers, immutable, fetched_at,
@@ -220,14 +236,31 @@ func (s *Store) DropEntries(ctx context.Context, repoID, format string, paths, p
 	return int(n), err
 }
 
-// PutEntry stores what was fetched for a path.
-func (s *Store) PutEntry(ctx context.Context, e *mirrormodel.Entry) error {
+// PutEntry stores what was fetched for a path from the upstream at url, nothing when the repository's upstream is
+// another by then: a fetch that outlived a change of upstream leaves nothing behind. An empty url stores it whatever
+// the upstream, for an entry already kept.
+func (s *Store) PutEntry(ctx context.Context, e *mirrormodel.Entry, url string) error {
 	headers := e.Headers
 	if headers == nil {
 		headers = map[string]string{}
 	}
 
-	_, err := s.Exec(ctx, `
+	return s.InTx(ctx, func(tx *database.Tx) error {
+		if url != "" {
+			current, err := database.Value[bool](tx.QueryRow(ctx, `
+				SELECT true FROM repo_upstreams WHERE repo_id = ? AND format = ? AND url = ? FOR SHARE`,
+				e.RepoID, e.Format, url))
+			if err != nil || !current {
+				return err
+			}
+		}
+
+		return putEntry(ctx, tx, e, headers)
+	})
+}
+
+func putEntry(ctx context.Context, tx *database.Tx, e *mirrormodel.Entry, headers map[string]string) error {
+	_, err := tx.Exec(ctx, `
 		INSERT INTO upstream_cache (repo_id, format, path, status, blob_hash, size, headers, immutable, fetched_at,
 			expires_at, last_access_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

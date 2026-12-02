@@ -76,6 +76,12 @@ type OCIStore interface {
 	// DeleteTag removes a tag, false when there was none.
 	DeleteTag(ctx context.Context, repoID, image, tag string) (bool, error)
 
+	// PruneTag removes a tag for retention while it is still as t read it, false otherwise.
+	PruneTag(ctx context.Context, repoID string, t *ocimodel.Tag) (bool, error)
+
+	// PruneManifest removes a manifest for retention when made before then and nothing names it now, false otherwise.
+	PruneManifest(ctx context.Context, repoID, image, digest string, before time.Time) (bool, error)
+
 	// SyncRules lists a repository's sync rules, every repository's for "".
 	SyncRules(ctx context.Context, repoID string) ([]*ocimodel.SyncRule, error)
 

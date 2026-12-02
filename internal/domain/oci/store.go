@@ -180,7 +180,8 @@ func (s *Store) TagList(ctx context.Context, repoID string, image *string) ([]*o
 		args = append(args, *image)
 	}
 
-	return database.List(ctx, s.Reader(true), func(row database.Scanner) (*ocimodel.Tag, error) {
+	// Read on the primary: retention deletes by what it reads.
+	return database.List(ctx, s.Reader(false), func(row database.Scanner) (*ocimodel.Tag, error) {
 		t := &ocimodel.Tag{}
 		err := row.Scan(&t.Image, &t.Tag, &t.Digest, &t.PushedBy, &t.UpdatedAt)
 
@@ -188,9 +189,9 @@ func (s *Store) TagList(ctx context.Context, repoID string, image *string) ([]*o
 	}, query+` ORDER BY image, updated_at DESC, tag`, args...)
 }
 
-// Manifests reads every manifest of a repository.
+// Manifests reads every manifest of a repository, on the primary: retention deletes by what it reads.
 func (s *Store) Manifests(ctx context.Context, repoID string) ([]*ocimodel.Manifest, error) {
-	return database.List(ctx, s.Reader(true), scanManifest, `SELECT `+manifestColumns+` FROM oci_manifests m
+	return database.List(ctx, s.Reader(false), scanManifest, `SELECT `+manifestColumns+` FROM oci_manifests m
 		WHERE m.repo_id = ? ORDER BY m.image, m.created_at`, repoID)
 }
 
@@ -242,6 +243,31 @@ func (s *Store) DeleteImage(ctx context.Context, repoID, image string) (int, err
 func (s *Store) DeleteTag(ctx context.Context, repoID, image, tag string) (bool, error) {
 	n, err := database.Affected(s.Exec(ctx, `DELETE FROM oci_tags WHERE repo_id = ? AND image = ? AND tag = ?`,
 		repoID, image, tag))
+
+	return n > 0, err
+}
+
+// PruneTag removes a tag while it still points where t says, pushed when t says: a tag pushed again since it was
+// read stays.
+func (s *Store) PruneTag(ctx context.Context, repoID string, t *ocimodel.Tag) (bool, error) {
+	n, err := database.Affected(s.Exec(ctx, `
+		DELETE FROM oci_tags WHERE repo_id = ? AND image = ? AND tag = ? AND digest = ? AND updated_at = ?`,
+		repoID, t.Image, t.Tag, t.Digest, t.UpdatedAt))
+
+	return n > 0, err
+}
+
+// PruneManifest removes a manifest made before then while no tag points at it and no index names it, as it was
+// when it was read: a tag or an index pushed since keeps it.
+func (s *Store) PruneManifest(ctx context.Context, repoID, image, digest string, before time.Time) (bool, error) {
+	n, err := database.Affected(s.Exec(ctx, `
+		DELETE FROM oci_manifests m
+		WHERE m.repo_id = ? AND m.image = ? AND m.digest = ? AND m.created_at < ?
+			AND NOT EXISTS (SELECT 1 FROM oci_tags t
+				WHERE t.repo_id = m.repo_id AND t.image = m.image AND t.digest = m.digest)
+			AND NOT EXISTS (SELECT 1 FROM oci_manifests p
+				WHERE p.repo_id = m.repo_id AND p.image = m.image AND p.children @> jsonb_build_array(m.digest))`,
+		repoID, image, digest, before))
 
 	return n > 0, err
 }

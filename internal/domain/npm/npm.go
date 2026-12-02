@@ -58,7 +58,8 @@ func (h *Handler) Handle(c fiber.Ctx, req Request) error {
 
 	method := c.Method()
 	switch {
-	case p == "-/ping":
+	// npm ping reads, a write method is no ping, nothing for a stranger to write into the audit.
+	case p == "-/ping" && (method == fiber.MethodGet || method == fiber.MethodHead):
 		return c.JSON(fiber.Map{})
 	case p == "-/whoami":
 		return h.whoami(c, req)
@@ -187,7 +188,7 @@ func (h *Handler) document(c fiber.Ctx, req Request, name string) error {
 
 	e, err := h.Mirror.Get(ctx, up, kind+name)
 	if errors.Is(err, mirror.ErrUpstream) {
-		return response.Coded(c, fiber.StatusBadGateway, err.Error())
+		return response.Coded(c, fiber.StatusBadGateway, h.Mirror.Failed(kind+name, err))
 	}
 
 	if err != nil {

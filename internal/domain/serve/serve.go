@@ -92,6 +92,14 @@ func (h *Handler) Serve(c fiber.Ctx) error {
 		return response.Coded(c, fiber.StatusTooManyRequests, "too many refused tokens from this address, try again in a minute")
 	}
 
+	// A write to a private repository by a caller who may neither read nor write it is refused as an unknown
+	// repository is, before any answer that tells its type apart.
+	if writing && !r.Public() {
+		if err := h.gateWrite(c, r); err != nil {
+			return err
+		}
+	}
+
 	// An npm repository is a registry at its root, written to as well, publish and dist-tags, each checked by the
 	// npm handler.
 	if r.Type == repomodel.NPM && h.NPM != nil {
@@ -417,6 +425,25 @@ func (h *Handler) gateRead(c fiber.Ctx, r *repomodel.Repo) error {
 	}
 
 	if !allowed {
+		return h.refuse(c)
+	}
+
+	return nil
+}
+
+// gateWrite refuses a write to a private repository as gateRead does a read, for a caller who reads it or writes to
+// it alone. The handler then checks what the write needs.
+func (h *Handler) gateWrite(c fiber.Ctx, r *repomodel.Repo) error {
+	rc, ok, err := h.access(c, r, domain.NeedRead)
+	if err == nil && !ok && rc != nil {
+		_, ok, err = h.access(c, r, domain.NeedWrite)
+	}
+
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	if !ok {
 		return h.refuse(c)
 	}
 

@@ -105,7 +105,7 @@ func (h *Handler) fetchFailed(c fiber.Ctx, err error, unknown string) error {
 		return Fail(c, fiber.StatusNotFound, unknown, "the upstream has no such "+strings.ToLower(
 			strings.TrimSuffix(unknown, "_UNKNOWN")))
 	case errors.Is(err, mirror.ErrUpstream):
-		return Fail(c, fiber.StatusBadGateway, "UNAVAILABLE", err.Error())
+		return Fail(c, fiber.StatusBadGateway, "UNAVAILABLE", h.Mirror.Failed(c.Path(), err))
 	}
 
 	return response.Internal(c, err)

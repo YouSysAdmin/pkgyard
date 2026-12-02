@@ -3,6 +3,7 @@ package mirror
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -74,5 +75,18 @@ func TestReadAPKIndex(t *testing.T) {
 	if err != nil || len(list) != 2 || list[0] != (Listed{Name: "busybox", Version: "1.36.1-r29", Arch: "x86_64",
 		Path: "busybox-1.36.1-r29.apk", Size: 500000}) || list[1].Path != "tini-0.19.0-r3.apk" {
 		t.Errorf("readAPKIndex = %+v %v", list, err)
+	}
+}
+
+// A small index of minimal paragraphs expands into many packages: past listingMaxEntries it lists nothing.
+func TestReadPackagesBounded(t *testing.T) {
+	one := "Package: q\nFilename: z\n\n"
+	if _, err := readPackages(strings.NewReader(strings.Repeat(one, listingMaxEntries))); err != nil {
+		t.Errorf("an index at the bound: %v", err)
+	}
+
+	if list, err := readPackages(strings.NewReader(strings.Repeat(one, listingMaxEntries+1))); !errors.Is(err,
+		errTooManyListed) || list != nil {
+		t.Errorf("an index past the bound = %d %v", len(list), err)
 	}
 }

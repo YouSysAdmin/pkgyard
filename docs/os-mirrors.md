@@ -78,7 +78,9 @@ pkgyard repo setup kit --dist trixie
 
 The upstream's key is fetched by the server through the upstream's proxy, with its credentials when the address is
 the upstream's own origin, or given as a file with `--upstream-key-file`. The mirror signs with `--key`, the
-project's default when not given. A refresh of an apt mirror checks the InRelease it fetches too, a failure shown on the Refresh tab.
+project's default when not given. Whoever chooses the upstream and the keys trusted there chooses what a key of the
+project signs, so making a mirror that signs again, or changing its upstream, upstream key, proxy or key, takes
+`keys:write` beside `repos:write`. A refresh of an apt mirror checks the InRelease it fetches too, a failure shown on the Refresh tab.
 The steps add the mirror as a repository of its own, `--mode add`, the upstream's sources on a machine left alone.
 
 ## What the upstream offers

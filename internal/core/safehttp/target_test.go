@@ -21,3 +21,18 @@ func TestCheckTargetNumericForms(t *testing.T) {
 		}
 	}
 }
+
+// Loopback names are refused whatever the local resolver says of them, the trailing dot and any case too.
+func TestCheckTargetLocalhostNames(t *testing.T) {
+	for _, host := range []string{"localhost", "localhost.", "LOCALHOST.", "a.localhost", "a.localhost.", "x.y.LocalHost"} {
+		if err := checkTarget(t.Context(), host); !errors.Is(err, ErrPrivate) {
+			t.Errorf("%s: %v", host, err)
+		}
+	}
+
+	for _, host := range []string{"localhost.invalid", "notlocalhost.invalid"} {
+		if err := checkTarget(t.Context(), host); errors.Is(err, ErrPrivate) {
+			t.Errorf("%s refused: %v", host, err)
+		}
+	}
+}
