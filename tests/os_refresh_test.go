@@ -104,7 +104,8 @@ func TestOSMirrorRefresh(t *testing.T) {
 		t.Fatalf("set the refresh: %d %v", code, out)
 	}
 
-	if code, _ := a.call("PUT", "/api/v1/repos/rocky/refresh", tok, p.ID, map[string]any{"targets": []string{"9/BaseOS/x86_64/os"}}); code != http.StatusOK {
+	if code, _ := a.call("PUT", "/api/v1/repos/rocky/refresh", tok, p.ID, map[string]any{
+		"targets": []string{"9/BaseOS/x86_64/os"}, "every_minutes": 1}); code != http.StatusOK {
 		t.Fatalf("set the rpm refresh: %d", code)
 	}
 
@@ -123,7 +124,7 @@ func TestOSMirrorRefresh(t *testing.T) {
 
 	_, out = a.call("GET", "/api/v1/repos/rocky/refresh", tok, p.ID, nil)
 	f, _ = out["refresh"].(map[string]any)
-	if fmt.Sprint(f["last_fetched"]) != "3" || f["last_error"] != "" {
+	if fmt.Sprint(f["last_fetched"]) != "3" || f["last_error"] != "" || fmt.Sprint(f["every_seconds"]) != "60" {
 		t.Errorf("the rpm refresh: %v", f)
 	}
 

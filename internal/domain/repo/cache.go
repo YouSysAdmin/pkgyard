@@ -12,13 +12,16 @@ import (
 )
 
 // CachedFile is a file a mirror keeps: its path at the upstream, the name and version of a package read from its file
-// name, its size, whether it is a package or a file named by its digest (kept for good) or an index (asked for again),
-// whether a refresh or a sync rule pinned it, when it was fetched and last asked for.
+// name, the name of an index kept by its digest, its size, its kind (package or index), whether it is kept for good
+// (a package or a file named by its digest) or asked for again, whether a refresh or a sync rule pinned it, when it
+// was fetched and last asked for.
 type CachedFile struct {
 	Path       string    `json:"path"`
 	Name       string    `json:"name,omitempty"`
 	Version    string    `json:"version,omitempty"`
+	Index      string    `json:"index,omitempty"`
 	Size       int64     `json:"size"`
+	Kind       string    `json:"kind"`
 	Immutable  bool      `json:"immutable"`
 	Pinned     bool      `json:"pinned"`
 	FetchedAt  time.Time `json:"fetched_at"`
@@ -38,30 +41,33 @@ func (h *Handler) Cache(c fiber.Ctx) error {
 		return err
 	}
 
-	var immutable *bool
-	switch c.Query("kind") {
-	case "packages":
-		t := true
-		immutable = &t
-	case "indexes":
-		f := false
-		immutable = &f
+	kind := c.Query("kind")
+	if kind != "" && kind != mirror.KindPackages && kind != mirror.KindIndexes {
+		return response.BadRequest(c, "kind must be packages or indexes")
 	}
 
 	limit, _ := strconv.Atoi(c.Query("limit", "50"))
 	offset, _ := strconv.Atoi(c.Query("offset", "0"))
 	limit, offset = min(max(limit, 1), 500), max(offset, 0)
-	entries, total, err := h.Runtime.Store.Mirror.CachePage(c.Context(), r.ID, format, c.Query("q"), immutable, limit,
+	entries, total, err := h.Runtime.Store.Mirror.CachePage(c.Context(), r.ID, format, c.Query("q"), kind, limit,
 		offset)
 	if err != nil {
 		return response.Internal(c, err)
 	}
 
+	var byHash []string
+	for _, e := range entries {
+		if format == "apt" && mirror.IndexPath(format, e.Path) {
+			byHash = append(byHash, e.Path)
+		}
+	}
+
+	names := mirror.ByHashNames(c.Context(), h.Runtime, r.ID, byHash)
 	out := CacheResponse{Files: make([]CachedFile, 0, len(entries)), Total: total}
 	for _, e := range entries {
-		f := CachedFile{Path: e.Path, Size: e.Size, Immutable: e.Immutable, Pinned: e.Pinned, FetchedAt: e.FetchedAt,
-			LastUsedAt: e.LastAccessAt}
-		if e.Immutable {
+		f := CachedFile{Path: e.Path, Index: names[e.Path], Size: e.Size, Kind: mirror.KindOf(format, e.Path,
+			e.Immutable), Immutable: e.Immutable, Pinned: e.Pinned, FetchedAt: e.FetchedAt, LastUsedAt: e.LastAccessAt}
+		if f.Kind == "package" {
 			f.Name, f.Version, _ = mirror.PackageOf(format, e.Path)
 		}
 

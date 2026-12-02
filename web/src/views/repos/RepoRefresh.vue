@@ -38,14 +38,19 @@ const SHAPES: Record<string, string> = {
 
 const current = ref<MirrorRefresh | null>(null)
 const targets = ref('')
+// How often, in minutes or hours, a minute at least, shown in hours when it is whole hours.
 const every = ref(6)
+const unit = ref<'minutes' | 'hours'>('hours')
+const everyMinutes = computed(() => every.value * (unit.value === 'hours' ? 60 : 1))
 const { load } = useLoad(async (stale) => {
   const res = (await reposApi.refresh(repo.value.id)).data
   if (stale()) return
   current.value = res.refresh
   if (res.refresh) {
     targets.value = res.refresh.targets.join('\n')
-    every.value = Math.max(1, Math.round(res.refresh.every_seconds / 3600))
+    const minutes = Math.max(1, Math.round(res.refresh.every_seconds / 60))
+    unit.value = minutes % 60 === 0 ? 'hours' : 'minutes'
+    every.value = unit.value === 'hours' ? minutes / 60 : minutes
   }
 }, 'Failed to load the refresh')
 
@@ -72,7 +77,11 @@ function later() {
 function save() {
   return act(
     'save',
-    () => reposApi.setRefresh(repo.value.id, { targets: list.value, every_hours: every.value }),
+    () =>
+      reposApi.setRefresh(repo.value.id, {
+        targets: list.value,
+        every_minutes: everyMinutes.value,
+      }),
     {
       success: 'Saved, the indexes are refreshed now',
       error: 'Failed to save the refresh',
@@ -148,21 +157,32 @@ function stop() {
             :disabled="!canWrite"
           />
         </FormField>
-        <FormField label="Every" for="rf-every" field="every_hours" hint="How many hours apart.">
-          <input
-            id="rf-every"
-            v-model.number="every"
-            type="number"
-            min="1"
-            max="720"
-            class="form-input"
-            :disabled="!canWrite"
-          />
+        <FormField
+          label="Every"
+          for="rf-every"
+          field="every_minutes"
+          hint="How far apart, a minute at least."
+        >
+          <div class="flex gap-2">
+            <input
+              id="rf-every"
+              v-model.number="every"
+              type="number"
+              min="1"
+              :max="unit === 'hours' ? 720 : 43200"
+              class="form-input"
+              :disabled="!canWrite"
+            />
+            <select v-model="unit" class="form-select" aria-label="Unit" :disabled="!canWrite">
+              <option value="minutes">minutes</option>
+              <option value="hours">hours</option>
+            </select>
+          </div>
         </FormField>
         <div v-if="canWrite" class="flex gap-2">
           <button
             class="btn btn-primary btn-sm"
-            :disabled="busy === 'save' || list.length === 0"
+            :disabled="busy === 'save' || list.length === 0 || !(everyMinutes >= 1)"
             @click="save"
           >
             Save

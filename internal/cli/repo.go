@@ -478,7 +478,7 @@ func visibility(public bool) string {
 }
 
 func newRepoSetupCmd(f *remoteFlags) *cobra.Command {
-	var format, dist, component, token string
+	var format, dist, component, token, mode, key string
 	cmd := &cobra.Command{
 		Use:   "setup <repo>",
 		Short: "Print how a machine is pointed at a repository and installs from it",
@@ -487,9 +487,16 @@ repository, npm's, Bundler's, pip's and uv's too, for --format (a system reposit
 the repository holds when not given). A
 private repository is read with an access token: --token writes one into
 the steps, PKGYARD_READ_TOKEN too, else they carry <TOKEN>. The token is
-written in here, it is not sent to the server.`,
+written in here, it is not sent to the server.
+
+An OS mirror's steps rewrite the sources that name its upstream, --mode
+replace, for a distribution's repository. --mode add makes it a repository
+of its own instead, for an upstream the machine does not name yet: its
+--dist and --component (the targets it keeps fresh when not given), the
+upstream's key from --key-url.`,
 		Example: `  pkgyard repo setup app --format apt --dist bookworm
-  pkgyard repo setup app --format rpm --token "$READ_TOKEN" > setup.sh`,
+  pkgyard repo setup app --format rpm --token "$READ_TOKEN" > setup.sh
+  pkgyard repo setup vendor-mirror --mode add --key-url https://vendor.example/key.gpg`,
 		Args: exactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c, err := f.client()
@@ -505,7 +512,8 @@ written in here, it is not sent to the server.`,
 					Code  string `json:"code"`
 				} `json:"steps"`
 			}
-			path := apiclient.Query(repoPath(args[0])+"/setup", "format", format, "dist", dist, "component", component)
+			path := apiclient.Query(repoPath(args[0])+"/setup", "format", format, "dist", dist, "component", component,
+				"mode", mode, "key", key)
 			if err := c.Do(cmd.Context(), "GET", path, nil, &out); err != nil {
 				return err
 			}
@@ -538,6 +546,9 @@ written in here, it is not sent to the server.`,
 	cmd.Flags().StringVar(&dist, "dist", "", "the suite, release or branch")
 	cmd.Flags().StringVar(&component, "component", "", "the component, or the apk repository")
 	cmd.Flags().StringVar(&token, "token", "", "an access token to write into the steps of a private repository")
+	cmd.Flags().StringVar(&mode, "mode", "", "an OS mirror's: replace the upstream in the sources (the default) or add "+
+		"it as a repository")
+	cmd.Flags().StringVar(&key, "key-url", "", "with --mode add, where the upstream publishes the key it signs with")
 
 	return cmd
 }

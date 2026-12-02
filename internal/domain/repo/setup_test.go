@@ -65,3 +65,56 @@ func TestOSMirrorStepsQuote(t *testing.T) {
 		}
 	}
 }
+
+// Added as a repository of its own, a mirror names the dist and components of the targets it keeps fresh, the
+// upstream's key from the address given.
+func TestOSSourceSteps(t *testing.T) {
+	r := &repomodel.Repo{Project: "acme", Name: "kit", Visibility: repomodel.Public}
+	root := "https://pkgs.example.com/r/acme/kit/"
+	key := "https://up.example/r/kit/kit/key.gpg"
+	for _, c := range []struct {
+		format  string
+		targets []string
+		want    []string
+	}{
+		{"apt", []string{"trixie/main/amd64", "trixie/contrib/arm64", "bookworm/main/amd64"}, []string{
+			"sudo curl -fsSL '" + key + "' -o /etc/apt/keyrings/acme-kit.gpg",
+			"deb [signed-by=/etc/apt/keyrings/acme-kit.gpg] " + root + "apt/ trixie main contrib"}},
+		{"apt", nil, []string{" <dist> main"}},
+		{"rpm", []string{"9/BaseOS/x86_64/os"}, []string{"baseurl=" + root + "rpm/9/BaseOS/x86_64/os/",
+			"gpgkey=" + key, "repo_gpgcheck=1"}},
+		{"arch", []string{"core/x86_64"}, []string{"[core]\\nServer = " + root + "arch/$repo/os/$arch"}},
+		{"apk", []string{"v3.20/community/x86_64"}, []string{"wget -q -P /etc/apk/keys '" + key + "'",
+			"echo \"" + root + "apk/v3.20/community\" >> /etc/apk/repositories"}},
+	} {
+		up := &mirrormodel.Upstream{Format: c.format, URL: "https://up.example/r/kit/kit/" + c.format}
+		dist, components := sourceOf(c.format, "", "", c.targets)
+
+		var all strings.Builder
+		for _, s := range OSSourceSteps(r, up, root, dist, components, key) {
+			all.WriteString(s.Code + "\n")
+		}
+
+		for _, w := range c.want {
+			if !strings.Contains(all.String(), w) {
+				t.Errorf("%s lacks %q:\n%s", c.format, w, all.String())
+			}
+		}
+	}
+}
+
+func TestKeyURL(t *testing.T) {
+	for s, want := range map[string]bool{
+		"https://up.example/key.asc":       true,
+		"http://up.example:8080/k.gpg?x=1": true,
+		"ftp://up.example/key.asc":         false,
+		"https://up.example/key.asc';id;'": false,
+		"https://up.example/key asc":       false,
+		"https://up.example/$(id)`id`":     false,
+		"/key.asc":                         false,
+	} {
+		if got := keyURL(s); got != want {
+			t.Errorf("keyURL(%q) = %v, want %v", s, got, want)
+		}
+	}
+}

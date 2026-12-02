@@ -49,7 +49,8 @@ func TestOSMirror(t *testing.T) {
 	upstream := &counted{asked: map[string]int{}, serve: func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/debian/dists/bookworm/InRelease":
-			_, _ = w.Write([]byte("-----BEGIN PGP SIGNED MESSAGE-----\nOrigin: Debian\n"))
+			_, _ = w.Write([]byte("-----BEGIN PGP SIGNED MESSAGE-----\nOrigin: Debian\nSHA256:\n" +
+				" ab12 15 main/binary-amd64/Packages.xz\n"))
 		case strings.HasPrefix(r.URL.Path, "/debian/dists/bookworm/main/binary-amd64/by-hash/SHA256/"):
 			_, _ = w.Write([]byte("Package: hello\n"))
 		case r.URL.Path == "/debian/dists/bookworm/evil.html":
@@ -126,8 +127,18 @@ func TestOSMirror(t *testing.T) {
 		t.Errorf("cached packages: %d %v", total, list)
 	}
 
-	if total, list := files("kind=indexes"); total != 1 || list[0].(map[string]any)["path"] != "dists/bookworm/InRelease" {
-		t.Errorf("cached indexes: %d %v", total, list)
+	// An index by its hash is an index, named as the dist's Release lists it.
+	indexes := map[string]string{}
+	total, list := files("kind=indexes")
+	for _, f := range list {
+		m := f.(map[string]any)
+		name, _ := m["index"].(string)
+		indexes[m["path"].(string)] = m["kind"].(string) + " " + name
+	}
+
+	if total != 2 || indexes["dists/bookworm/InRelease"] != "index " ||
+		indexes["dists/bookworm/main/binary-amd64/by-hash/SHA256/ab12"] != "index Packages.xz" {
+		t.Errorf("cached indexes: %d %v", total, indexes)
 	}
 
 	if total, _ := files(""); total != 3 {
@@ -138,7 +149,7 @@ func TestOSMirror(t *testing.T) {
 		t.Errorf("drop a cached file: %d", code)
 	}
 
-	if total, _ := files("kind=indexes"); total != 0 {
+	if total, _ := files("kind=indexes"); total != 1 {
 		t.Errorf("indexes after the drop: %d", total)
 	}
 

@@ -56,8 +56,12 @@ export interface PackageFilter extends Partial<Page> {
 }
 
 /** How a machine is pointed at a repository, <TOKEN> where a private one's token goes. */
+/** How an OS mirror is set up: its upstream replaced in the sources, or added as a repository. */
+export type MirrorSetupMode = 'replace' | 'add'
+
 export interface RepoSetup {
   format: RepoFormat
+  mode?: MirrorSetupMode
   dist: string
   component: string
   steps: { title: string; code: string }[]
@@ -92,7 +96,10 @@ export interface CachedFile {
   path: string
   name?: string
   version?: string
+  /** The index a file kept by its digest is, Packages.xz for an apt by-hash file. */
+  index?: string
   size: number
+  kind: 'package' | 'index'
   immutable: boolean
   pinned: boolean
   fetched_at: string
@@ -165,8 +172,16 @@ export const reposApi = {
     api.patch<RepoInfo>(repoPath(repo), payload),
   remove: (repo: string) => api.delete(repoPath(repo)),
   publish: (repo: string) => api.post<RepoInfo>(`${repoPath(repo)}/publish`),
-  setup: (repo: string, params: { format?: RepoFormat; dist?: string; component?: string }) =>
-    api.get<RepoSetup>(`${repoPath(repo)}/setup`, { params }),
+  setup: (
+    repo: string,
+    params: {
+      format?: RepoFormat
+      dist?: string
+      component?: string
+      mode?: MirrorSetupMode
+      key?: string
+    },
+  ) => api.get<RepoSetup>(`${repoPath(repo)}/setup`, { params }),
 
   promote: (repo: string, body: PromotePayload) =>
     api.post<{ copied: number; skipped: number; removed: number }>(
@@ -188,7 +203,7 @@ export const reposApi = {
     api.delete(`${repoPath(repo)}/cache/file`, { params: { path } }),
   refresh: (repo: string) =>
     api.get<{ refresh: MirrorRefresh | null; format: RepoFormat }>(`${repoPath(repo)}/refresh`),
-  setRefresh: (repo: string, body: { targets: string[]; every_hours: number }) =>
+  setRefresh: (repo: string, body: { targets: string[]; every_minutes: number }) =>
     api.put(`${repoPath(repo)}/refresh`, body),
   stopRefresh: (repo: string) => api.delete(`${repoPath(repo)}/refresh`),
   runRefresh: (repo: string) => api.post(`${repoPath(repo)}/refresh/run`),

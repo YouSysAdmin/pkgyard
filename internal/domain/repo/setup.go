@@ -3,6 +3,7 @@ package repo
 import (
 	"cmp"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -20,6 +21,17 @@ import (
 // a token in its place on the reader's side, a secret never goes to the server for this.
 const TokenPlaceholder = "<TOKEN>"
 
+// KeyPlaceholder stands for the address of the key an OS mirror's upstream signs with, in the steps that add the
+// mirror as a repository of its own when no key was named.
+const KeyPlaceholder = "<KEY_URL>"
+
+// How the steps of an OS mirror point a machine at it: replace rewrites the sources that name the upstream, add
+// makes it a repository of its own, for an upstream the machine does not name yet.
+const (
+	MirrorReplace = "replace"
+	MirrorAdd     = "add"
+)
+
 // SetupStep is one step of pointing a machine at a repository: what it does and the commands or the file.
 type SetupStep struct {
 	Title string `json:"title"`
@@ -29,6 +41,7 @@ type SetupStep struct {
 // SetupResponse is the steps for one dist of a format of a repository.
 type SetupResponse struct {
 	Format    string      `json:"format"`
+	Mode      string      `json:"mode,omitempty"`
 	Dist      string      `json:"dist"`
 	Component string      `json:"component"`
 	Steps     []SetupStep `json:"steps"`
@@ -52,8 +65,7 @@ func (h *Handler) Setup(c fiber.Ctx) error {
 	}
 
 	if up != nil {
-		return response.Success(c, SetupResponse{Format: up.Format, Steps: OSMirrorSteps(r, up,
-			URL(c, h.Runtime.Config, r))})
+		return h.osMirrorSetup(c, r, up)
 	}
 
 	format := c.Query("format")
@@ -230,6 +242,173 @@ func OSMirrorSteps(r *repomodel.Repo, up *mirrormodel.Upstream, root string) []S
 		return []SetupStep{
 			{title, "sed -i " + shellQuote(fmt.Sprintf(`s#%s#%s#`, pattern, sedReplacement(withToken(mirror, private)))) +
 				" /etc/apk/repositories"},
+			{"Install", "apk update\napk add <package>"},
+		}
+	}
+
+	return nil
+}
+
+// osMirrorSetup answers the steps of an OS mirror for ?mode=, replace by default. Adding it takes ?dist=,
+// ?component= and ?key=, the targets it keeps fresh giving the dist and components when not named.
+func (h *Handler) osMirrorSetup(c fiber.Ctx, r *repomodel.Repo, up *mirrormodel.Upstream) error {
+	root := URL(c, h.Runtime.Config, r)
+	switch mode := cmp.Or(c.Query("mode"), MirrorReplace); mode {
+	case MirrorReplace:
+		return response.Success(c, SetupResponse{Format: up.Format, Mode: mode, Steps: OSMirrorSteps(r, up, root)})
+	case MirrorAdd:
+		dist, component, key := c.Query("dist"), c.Query("component"), c.Query("key")
+		if !osUpstreamPath.MatchString(dist) || !osUpstreamPath.MatchString(component) {
+			return response.BadRequest(c, "dist and component take letters, digits and . _ ~ / -")
+		}
+
+		if key != "" && !keyURL(key) {
+			return response.BadRequest(c, "key must be an http or https address")
+		}
+
+		refresh, err := h.Runtime.Store.Mirror.Refresh(c.Context(), r.ID)
+		if err != nil {
+			return response.Internal(c, err)
+		}
+
+		var targets []string
+		if refresh != nil {
+			targets = refresh.Targets
+		}
+
+		dist, components := sourceOf(up.Format, dist, component, targets)
+		steps := OSSourceSteps(r, up, root, dist, components, cmp.Or(key, KeyPlaceholder))
+
+		return response.Success(c, SetupResponse{Format: up.Format, Mode: mode, Dist: dist,
+			Component: strings.Join(components, " "), Steps: steps})
+	default:
+		return response.BadRequest(c, "mode must be replace or add")
+	}
+}
+
+// keyURL is true for an http or https address a shell word and a repository file hold as it is.
+func keyURL(s string) bool {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+
+	return !strings.ContainsFunc(s, func(r rune) bool {
+		return r <= ' ' || r == 0x7f || strings.ContainsRune(`'"\`+"`", r)
+	})
+}
+
+// sourceOf is the dist and components the steps adding a mirror name: those given, else the targets' in the format's
+// words, the first target's dist and the components it has. rpm's dist is the directory above repodata, pacman's the
+// repository, apk's the branch and its component the repository.
+func sourceOf(format, dist, component string, targets []string) (string, []string) {
+	var components []string
+	for _, t := range targets {
+		segs := strings.Split(t, "/")
+		td, tc := t, ""
+		switch format {
+		case "apt", "apk":
+			if len(segs) < 3 {
+				continue
+			}
+
+			td, tc = segs[0], segs[1]
+		case "arch":
+			td = segs[0]
+		}
+
+		dist = cmp.Or(dist, td)
+		if td == dist && tc != "" && component == "" && !slices.Contains(components, tc) {
+			components = append(components, tc)
+		}
+	}
+
+	if component != "" {
+		components = strings.Fields(component)
+	}
+
+	switch format {
+	case "apt":
+		dist = cmp.Or(dist, "<dist>")
+		if len(components) == 0 {
+			components = []string{"main"}
+		}
+	case "apk":
+		dist = cmp.Or(dist, "<branch>")
+		if len(components) == 0 {
+			components = []string{"main"}
+		}
+	case "arch":
+		dist = cmp.Or(dist, "<repo>")
+	}
+
+	return dist, components
+}
+
+// OSSourceSteps add a mirror to a machine as a repository of its own, beside the sources it has, for an upstream the
+// machine does not name: a company's repository, a vendor's. The indexes are the upstream's, signed by its key, which
+// the machine is given to trust from key, the address the upstream publishes it at.
+func OSSourceSteps(r *repomodel.Repo, up *mirrormodel.Upstream, root, dist string, components []string,
+	key string,
+) []SetupStep {
+	private := r.Visibility == repomodel.Private
+	mirror := root + up.Format
+	id := r.Project + "-" + r.Name
+	trust := "Trust the key the upstream signs with"
+	add := "Add the mirror as a repository"
+
+	switch up.Format {
+	case "apt":
+		keyring := "/etc/apt/keyrings/" + id + ".asc"
+		if strings.HasSuffix(key, ".gpg") {
+			keyring = "/etc/apt/keyrings/" + id + ".gpg"
+		}
+
+		steps := []SetupStep{
+			{trust, fmt.Sprintf("sudo install -d -m 0755 /etc/apt/keyrings\nsudo curl -fsSL %s -o %s",
+				shellQuote(key), keyring)},
+			{add, fmt.Sprintf("echo \"deb [signed-by=%s] %s/ %s %s\" \\\n  | sudo tee /etc/apt/sources.list.d/%s.list",
+				keyring, mirror, dist, strings.Join(components, " "), id)},
+		}
+		if private {
+			steps = append(steps, SetupStep{"Give apt the token", fmt.Sprintf(
+				"printf 'machine %s/\\nlogin token\\npassword %s\\n' \\\n  | sudo tee /etc/apt/auth.conf.d/%s.conf\n"+
+					"sudo chmod 600 /etc/apt/auth.conf.d/%s.conf", mirror, TokenPlaceholder, id, id)})
+		}
+
+		return append(steps, SetupStep{"Install", "sudo apt-get update\nsudo apt-get install <package>"})
+	case "rpm":
+		creds := ""
+		if private {
+			creds = "\nusername=token\npassword=" + TokenPlaceholder
+		}
+
+		baseurl := mirror + "/"
+		if dist != "" {
+			baseurl += dist + "/"
+		}
+
+		return []SetupStep{
+			{add + ", the upstream's key checking it", fmt.Sprintf("sudo tee /etc/yum.repos.d/%s.repo <<'EOF'\n"+
+				"[%s]\nname=%s %s\nbaseurl=%s\nenabled=1\ngpgcheck=1\nrepo_gpgcheck=1\ngpgkey=%s%s\nEOF",
+				id, id, r.Project, r.Name, baseurl, key, creds)},
+			{"Install", "sudo dnf makecache\nsudo dnf install <package>"},
+		}
+	case "arch":
+		return []SetupStep{
+			{trust, fmt.Sprintf("curl -fsSL %s -o /tmp/%s.asc\nsudo pacman-key --add /tmp/%s.asc\n"+
+				"sudo pacman-key --lsign-key \"$(gpg --with-colons --show-keys /tmp/%s.asc | awk -F: '/^fpr/ {print $10; exit}')\"",
+				shellQuote(key), id, id, id)},
+			{add + ", a mirror's layout", fmt.Sprintf(
+				"printf '\\n[%s]\\nServer = %s/$repo/os/$arch\\n' | sudo tee -a /etc/pacman.conf", dist,
+				withToken(mirror, private))},
+			{"Install", "sudo pacman -Sy <package>"},
+		}
+	case "apk":
+		return []SetupStep{
+			{trust + ", under the name it signs as", "wget -q -P /etc/apk/keys " + shellQuote(key)},
+			{add, fmt.Sprintf("echo \"%s/%s/%s\" >> /etc/apk/repositories", withToken(mirror, private), dist,
+				components[0])},
 			{"Install", "apk update\napk add <package>"},
 		}
 	}

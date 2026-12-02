@@ -203,9 +203,6 @@ func (t *targetRun) refresh(ctx context.Context, target string) ([]string, []str
 	return nil, nil, fmt.Errorf("%s has no indexes to refresh", t.up.Format)
 }
 
-// releaseHash is a line of a Release's SHA256 section: the digest, the size, the path under the dist.
-var releaseHash = regexp.MustCompile(`(?m)^ ([0-9a-f]{64})\s+\d+\s+(\S+)$`)
-
 // apt fetches a dist's InRelease again, then the component's Packages and English translations of the architecture,
 // by their hash when the dist serves them so, as apt reads them.
 func (t *targetRun) apt(ctx context.Context, dist, component, arch string) ([]string, []string, error) {
@@ -216,18 +213,7 @@ func (t *targetRun) apt(ctx context.Context, dist, component, arch string) ([]st
 	}
 
 	byHash := strings.Contains(string(release), "\nAcquire-By-Hash: yes")
-	sha256s := map[string]string{}
-	section := string(release)
-	if i := strings.Index(section, "\nSHA256:"); i >= 0 {
-		section = section[i:]
-	}
-
-	for _, m := range releaseHash.FindAllStringSubmatch(section, -1) {
-		if _, seen := sha256s[m[2]]; !seen {
-			sha256s[m[2]] = m[1]
-		}
-	}
-
+	sha256s := releaseHashes(release, "SHA256")
 	paths := []string{base + "InRelease"}
 	for _, stem := range []string{component + "/binary-" + arch + "/Packages", component + "/i18n/Translation-en"} {
 		for _, ext := range []string{".xz", ".gz", ".bz2", ""} {

@@ -15,10 +15,11 @@ import (
 )
 
 // refreshInput is what a mirror of an OS repository keeps fresh: its targets in the format's words, and how many
-// hours apart.
+// minutes apart, a minute at least, every_hours for a client that says it in hours.
 type refreshInput struct {
-	Targets    []string `json:"targets"     validate:"required,min=1,max=64"`
-	EveryHours int      `json:"every_hours" validate:"min=0,max=720"`
+	Targets      []string `json:"targets"       validate:"required,min=1,max=64"`
+	EveryMinutes int      `json:"every_minutes" validate:"min=0,max=43200"`
+	EveryHours   int      `json:"every_hours"   validate:"min=0,max=720"`
 }
 
 // RefreshResponse is what a mirror keeps fresh, nil for nothing, and its format, which says what a target is.
@@ -54,8 +55,8 @@ func (h *Handler) SetRefresh(c fiber.Ctx) error {
 		return resp
 	}
 
-	f := &mirrormodel.Refresh{RepoID: r.ID, EverySecs: in.EveryHours * 3600, Targets: []string{}}
-	f.EverySecs = cmp.Or(f.EverySecs, 6*3600)
+	f := &mirrormodel.Refresh{RepoID: r.ID, EverySecs: cmp.Or(in.EveryMinutes*60, in.EveryHours*3600, 6*3600),
+		Targets: []string{}}
 
 	for _, t := range in.Targets {
 		t = strings.Trim(strings.TrimSpace(t), "/")

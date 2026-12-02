@@ -55,9 +55,10 @@ function dir(f: CachedFile): string {
   return i < 0 ? '' : f.path.slice(0, i)
 }
 
-// A package by the name the server read out of its file name, the file below it, any other file by its path.
+// A package by the name the server read out of its file name, the file below it, an index kept by its digest by
+// the index it is, any other file by its path.
 function title(f: CachedFile): string {
-  return f.name || name(f)
+  return f.name || f.index || name(f)
 }
 
 function detail(f: CachedFile): string {
@@ -87,8 +88,9 @@ function drop(f: CachedFile) {
     <Notice kind="info" class="mb-4">
       What the mirror keeps of <span class="code-font">{{ info.upstream?.url }}</span>:
       {{ plural(info.cache?.entries ?? 0, 'file') }}, {{ humanSize(info.cache?.bytes ?? 0) }}.
-      Packages are kept for good, indexes asked for again. Pinned files are kept whatever eviction
-      says, a refresh or a sync rule keeps them. Settings clears the whole cache.
+      Packages and the indexes named by their digest are kept for good, the other indexes asked for
+      again. Pinned files are kept whatever eviction says, a refresh or a sync rule keeps them.
+      Settings clears the whole cache.
     </Notice>
 
     <div class="filter-bar">
@@ -143,7 +145,7 @@ function drop(f: CachedFile) {
                 <div class="text-sm text-muted code-font">{{ detail(f) }}</div>
               </td>
               <td class="code-font cell-nowrap">{{ f.version }}</td>
-              <td>{{ f.immutable ? 'package' : 'index' }}</td>
+              <td>{{ f.kind }}</td>
               <td class="text-right text-nowrap">{{ humanSize(f.size) }}</td>
               <td class="text-nowrap">
                 {{ formatDate(f.fetched_at) }}

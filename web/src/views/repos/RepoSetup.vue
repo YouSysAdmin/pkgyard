@@ -2,7 +2,7 @@
 // How a machine is pointed at the repository, for the system and dist chosen, the steps the server gives, the CLI's
 // repo setup too. A token typed here is written into them in the page alone, it is never sent anywhere.
 import { computed, ref, watch } from 'vue'
-import { reposApi, TOKEN_PLACEHOLDER, type RepoSetup } from '../../api/repos'
+import { reposApi, TOKEN_PLACEHOLDER, type MirrorSetupMode, type RepoSetup } from '../../api/repos'
 import type { RepoFormat, RepoInfo } from '../../api/types'
 import { useProjectStore } from '../../stores/project'
 import { useLoad } from '../../composables/useLoad'
@@ -53,6 +53,36 @@ const component = ref('')
 watch(chosen, () => (component.value = ''))
 const token = ref('')
 
+// An OS mirror replaces its upstream in the sources a machine has, a distribution's repository, or is added as a
+// repository of its own, for an upstream the machine does not name: its dist, its components and the upstream's
+// key, which signs the indexes the mirror serves.
+const modes: { value: MirrorSetupMode; title: string; sub: string }[] = [
+  {
+    value: 'replace',
+    title: 'Replace the upstream',
+    sub: 'The machine already names it, as a distribution',
+  },
+  {
+    value: 'add',
+    title: 'Add as a repository',
+    sub: 'Any other upstream, the machine does not name it',
+  },
+]
+const mode = ref<MirrorSetupMode>('replace')
+const adding = computed(() => osMirror.value && mode.value === 'add')
+const keyUrl = ref('')
+
+// What the dist and component of a mirror added as a repository are in the format's words.
+const sourceWords = computed(
+  () =>
+    ({
+      apt: { dist: 'Dist', example: 'bookworm', component: 'Components' },
+      rpm: { dist: 'Directory above repodata', example: '9/BaseOS/x86_64/os', component: '' },
+      arch: { dist: 'Repository', example: 'core', component: '' },
+      apk: { dist: 'Branch', example: 'v3.20', component: 'Repository' },
+    })[chosen.value as string] ?? { dist: 'Dist', example: '', component: '' },
+)
+
 const setup = ref<RepoSetup | null>(null)
 const { loading, load } = useLoad(async (stale) => {
   const res = (
@@ -60,13 +90,16 @@ const { loading, load } = useLoad(async (stale) => {
       format: system.value ? chosen.value : undefined,
       dist: dist.value || undefined,
       component: component.value || undefined,
+      mode: osMirror.value ? mode.value : undefined,
+      key: adding.value ? keyUrl.value.trim() || undefined : undefined,
     })
   ).data
   if (!stale()) setup.value = res
 }, 'Failed to load the steps')
 
 watchDebounced(dist, () => void load(true))
-watch([component, chosen], () => void load(true))
+watchDebounced(keyUrl, () => void load(true))
+watch([component, chosen, mode], () => void load(true))
 
 const steps = computed(() => {
   const t = token.value.trim()
@@ -96,8 +129,61 @@ const steps = computed(() => {
       </button>
     </div>
 
-    <div class="card mb-4">
+    <div v-if="osMirror" class="segmented mb-4" role="tablist" aria-label="How">
+      <button
+        v-for="m in modes"
+        :key="m.value"
+        type="button"
+        role="tab"
+        class="segment"
+        :class="{ active: mode === m.value }"
+        :aria-selected="mode === m.value"
+        @click="mode = m.value"
+      >
+        <span class="segment-title">{{ m.title }}</span>
+        <span class="segment-sub">{{ m.sub }}</span>
+      </button>
+    </div>
+
+    <div v-if="adding || isPrivate || system" class="card mb-4">
       <div class="card-body">
+        <div v-if="adding" class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="s-mdist">{{ sourceWords.dist }}</label>
+            <input
+              id="s-mdist"
+              v-model.trim="dist"
+              class="form-input code-font"
+              :placeholder="setup?.dist || sourceWords.example"
+              spellcheck="false"
+            />
+          </div>
+          <div v-if="sourceWords.component" class="form-group">
+            <label class="form-label" for="s-mcomponent">{{ sourceWords.component }}</label>
+            <input
+              id="s-mcomponent"
+              v-model.trim="component"
+              class="form-input code-font"
+              :placeholder="setup?.component || 'main'"
+              spellcheck="false"
+            />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="s-key">Upstream signing key URL</label>
+            <input
+              id="s-key"
+              v-model="keyUrl"
+              class="form-input code-font"
+              placeholder="https://.../key.gpg"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+        </div>
+        <p v-if="adding" class="text-sm text-muted">
+          The mirror serves the indexes as the upstream signed them, the machine trusts the
+          upstream's key. The dist and components default to the ones the mirror keeps fresh.
+        </p>
         <div class="form-row">
           <div v-if="format.dist && !osMirror" class="form-group">
             <label class="form-label" for="s-dist">Dist</label>

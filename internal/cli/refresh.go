@@ -37,6 +37,7 @@ apt, the directory above repodata for rpm, repo/arch for pacman, branch/repo/arc
 for apk. Without flags, what the mirror keeps fresh and how its last run went.`,
 		Example: `  pkgyard repo refresh debian --target bookworm/main/amd64,bookworm-updates/main/amd64
   pkgyard repo refresh rocky --target 9/BaseOS/x86_64/os,9/AppStream/x86_64/os --every 12h
+  pkgyard repo refresh vendor --target trixie/main/amd64 --every 5m
   pkgyard repo refresh alpine --target v3.20/main/x86_64 --run
   pkgyard repo refresh debian --off`,
 		Args: exactArgs(1),
@@ -57,7 +58,11 @@ for apk. Without flags, what the mirror keeps fresh and how its last run went.`,
 
 				return nil
 			case len(targets) > 0:
-				body := map[string]any{"targets": usage.SplitList(targets), "every_hours": int(every.Hours())}
+				if every < time.Minute || every > 720*time.Hour {
+					return usage.Errorf("--every is a minute at least, 720h at most")
+				}
+
+				body := map[string]any{"targets": usage.SplitList(targets), "every_minutes": int(every.Minutes())}
 				if err := c.Do(cmd.Context(), "PUT", path, body, nil); err != nil {
 					return err
 				}
@@ -101,7 +106,7 @@ for apk. Without flags, what the mirror keeps fresh and how its last run went.`,
 	}
 	cmd.Flags().StringSliceVar(&targets, "target", nil, "a target to keep fresh, repeated or comma separated, "+
 		"replacing those set")
-	cmd.Flags().DurationVar(&every, "every", 6*time.Hour, "how often, in hours")
+	cmd.Flags().DurationVar(&every, "every", 6*time.Hour, "how often, 30m, 6h, a minute at least")
 	cmd.Flags().BoolVar(&run, "run", false, "refresh now")
 	cmd.Flags().BoolVar(&off, "off", false, "stop keeping it fresh")
 

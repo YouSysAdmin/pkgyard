@@ -33,6 +33,15 @@ files have their mirrorlist and metalink commented out and their baseurl pointed
 names the mirror in the usual layout, `$repo/os/$arch`, and Alpine's repositories file has the address replaced. A
 private mirror is read with an access token, as a repository holding packages is.
 
+An upstream the machine does not name yet, a vendor's repository or another pkgyard's, is added as a repository of
+its own instead: the Add as a repository choice of the console, `--mode add` of the CLI. The steps trust the key the
+upstream signs its indexes with, from the address it publishes it at, and name the mirror with the dist and
+components of the targets it keeps fresh, unless others are given:
+
+```sh
+pkgyard repo setup vendor --mode add --key-url https://pkgs.vendor.example/r/acme/kit/key.gpg --dist trixie
+```
+
 ## What is kept, and for how long
 
 Packages, and the indexes named by their digest (apt's `by-hash`, rpm's `repodata/<digest>-*`), never change: they are
@@ -61,7 +70,7 @@ A target is in the format's words: dist/component/architecture for apt, the dire
 repository/architecture for pacman, branch/repository/architecture for apk. A run fetches apt's `InRelease` again and
 the target's Packages and English translations by their hash, rpm's `repomd.xml`, its signature and what dnf reads
 but the file lists and changelogs (large, read on demand), pacman's database and its signature, Alpine's
-`APKINDEX.tar.gz`. It runs at once when set, then every six hours unless `--every` says otherwise, on one server at a
+`APKINDEX.tar.gz`. It runs at once when set, then every six hours unless `--every` says otherwise (a minute at least), on one server at a
 time, and the indexes by hash a newer index no longer names are released to eviction. The Refresh tab shows the last
 run, the files it fetched or why it failed. Packages are fetched as machines ask for them.
 

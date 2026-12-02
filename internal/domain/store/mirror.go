@@ -27,9 +27,9 @@ type MirrorStore interface {
 	// Entries reads what was fetched under a path prefix, the files the upstream had, every one for "".
 	Entries(ctx context.Context, repoID, format, prefix string) ([]*mirrormodel.Entry, error)
 
-	// CachePage pages the files of a format cached, their path holding q when it is not empty, the immutable ones
-	// alone for immutable true, the others for false, every one for nil, most recently used first.
-	CachePage(ctx context.Context, repoID, format, q string, immutable *bool, limit, offset int) ([]*mirrormodel.Entry,
+	// CachePage pages the files of a format cached, their path holding q when it is not empty, of kind packages or
+	// indexes when it is not empty, most recently used first.
+	CachePage(ctx context.Context, repoID, format, q, kind string, limit, offset int) ([]*mirrormodel.Entry,
 		int, error)
 
 	// DropEntries drops what was fetched for paths and under prefixes, a prefix ending in a slash. It answers how

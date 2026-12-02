@@ -152,8 +152,9 @@ func (s *Store) Unpin(ctx context.Context, repoID, format string, prefixes []str
 	return err
 }
 
-// CachePage pages the cached files of a format.
-func (s *Store) CachePage(ctx context.Context, repoID, format, q string, immutable *bool, limit,
+// CachePage pages the cached files of a format, of a kind when not empty: packages, or indexes, those named by their
+// digest among them.
+func (s *Store) CachePage(ctx context.Context, repoID, format, q, kind string, limit,
 	offset int,
 ) ([]*mirrormodel.Entry, int, error) {
 	var w database.Where
@@ -164,8 +165,11 @@ func (s *Store) CachePage(ctx context.Context, repoID, format, q string, immutab
 		w.And("path ILIKE ?", database.Contains(q))
 	}
 
-	if immutable != nil {
-		w.And("immutable = ?", *immutable)
+	switch kind {
+	case KindPackages:
+		w.And("immutable AND NOT " + cachedIndexPath)
+	case KindIndexes:
+		w.And("(NOT immutable OR " + cachedIndexPath + ")")
 	}
 
 	return database.Page(ctx, s.Reader(true), `SELECT COUNT(*) FROM upstream_cache`+w.String(),
