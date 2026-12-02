@@ -39,7 +39,15 @@ const form = reactive({
   username: props.info.upstream?.username ?? '',
   password: '',
   forgetPassword: false,
+  resign: props.info.upstream?.resign ?? false,
+  upstreamKey: '',
+  upstreamKeyUrl: '',
 })
+
+// A mirror of an OS repository, apt's indexes signed again with the repository's key when asked.
+const osMirror = computed(() => repo.value.type === 'system' && !!props.info.upstream)
+const canResign = computed(() => osMirror.value)
+const upstreamApk = computed(() => props.info.upstream?.format === 'apk')
 
 // The private names typed, when they differ from what the upstream has.
 function privateChanged(): string[] | undefined {
@@ -149,6 +157,20 @@ function save() {
                     upstream_password: form.forgetPassword ? '' : form.password || undefined,
                   }
                 : {}),
+              ...(osMirror.value
+                ? {
+                    upstream_key: form.upstreamKey.trim() || undefined,
+                    upstream_key_url: form.upstreamKeyUrl.trim() || undefined,
+                    resign:
+                      form.resign !== (props.info.upstream?.resign ?? false)
+                        ? form.resign
+                        : undefined,
+                    signing_key:
+                      form.resign && form.signingKey && form.signingKey !== repo.value.signing_key
+                        ? form.signingKey
+                        : undefined,
+                  }
+                : {}),
             }),
       })
       if (res.data.repo.name !== repo.value.name) {
@@ -163,7 +185,11 @@ function save() {
             ? 'Saved, every index is built again for these architectures'
             : 'Repository saved',
       error: 'Failed to save the repository',
-      after: () => emit('changed'),
+      after: () => {
+        form.upstreamKey = ''
+        form.upstreamKeyUrl = ''
+        emit('changed')
+      },
     },
   )
 }
@@ -389,6 +415,81 @@ const SIGN_HINT: Record<SignPackages, string> = {
               </button>
             </div>
           </div>
+          <template v-if="osMirror">
+            <FormField
+              label="Upstream signing key"
+              for="rs-up-key"
+              field="upstream_key"
+              :hint="
+                info.upstream?.key_fingerprints?.length
+                  ? `The upstream signs with ${info.upstream.key_fingerprints.join(', ')}. Paste another to replace it.`
+                  : upstreamApk
+                    ? 'The RSA public keys the upstream signs its APKINDEX with, PEM. None is kept.'
+                    : 'The public keys the upstream signs its indexes with, armored. None is kept.'
+              "
+            >
+              <textarea
+                id="rs-up-key"
+                v-model="form.upstreamKey"
+                class="form-input code-font"
+                rows="3"
+                spellcheck="false"
+                :placeholder="
+                  upstreamApk
+                    ? '-----BEGIN PUBLIC KEY-----'
+                    : '-----BEGIN PGP PUBLIC KEY BLOCK-----'
+                "
+                :disabled="!canWrite || !!form.upstreamKeyUrl.trim()"
+              />
+            </FormField>
+            <FormField
+              label="Or fetch it from"
+              for="rs-up-key-url"
+              field="upstream_key_url"
+              hint="Where the upstream publishes its key. The server fetches it through the upstream's proxy, with its credentials on its own origin."
+            >
+              <input
+                id="rs-up-key-url"
+                v-model.trim="form.upstreamKeyUrl"
+                type="url"
+                class="form-input code-font"
+                placeholder="https://pkgs.example.com/r/acme/kit/key.gpg"
+                spellcheck="false"
+                :disabled="!canWrite || !!form.upstreamKey.trim()"
+              />
+            </FormField>
+            <template v-if="canResign">
+              <label class="checkbox-label mb-3">
+                <input v-model="form.resign" type="checkbox" :disabled="!canWrite" />
+                <span>Sign the upstream's indexes again with this repository's key</span>
+              </label>
+              <p class="text-sm text-muted mt-0 mb-3">
+                Each signed index, and each pacman package signature, is checked against the
+                upstream's key first, one it did not sign is refused. Machines are set up as for a
+                repository of its own, trust this repository's key alone and need no way to the
+                upstream.<template v-if="upstreamApk"> apk needs an RSA signing key.</template>
+              </p>
+              <FormField
+                v-if="form.resign"
+                label="Signing key"
+                for="rs-resign-key"
+                field="signing_key"
+                hint="The key the indexes are signed with, the project's default when none is set."
+              >
+                <select
+                  id="rs-resign-key"
+                  v-model="form.signingKey"
+                  class="form-select"
+                  :disabled="!canWrite || keys.length === 0"
+                >
+                  <option v-if="!repo.signing_key" value="">The project default</option>
+                  <option v-for="k in keys" :key="k.id" :value="k.name">
+                    {{ k.name }} ({{ k.algorithm }})
+                  </option>
+                </select>
+              </FormField>
+            </template>
+          </template>
           <FormField
             v-if="(repo.type === 'npm' || repo.type === 'pypi') && form.upstream"
             :label="repo.type === 'npm' ? 'Private scopes and names' : 'Private names'"

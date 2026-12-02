@@ -156,10 +156,16 @@ func SetupSteps(r *repomodel.Repo, format, root, dist string, components []strin
 			creds = "\nusername=token\npassword=" + TokenPlaceholder
 		}
 
+		// A dist is a directory per architecture, a mirror's target names its own with $basearch in it.
+		baseDir := dist + "/$basearch"
+		if strings.Contains(dist, "$basearch") {
+			baseDir = dist
+		}
+
 		return []SetupStep{
 			{"Add the repository", fmt.Sprintf("sudo tee /etc/yum.repos.d/%s.repo <<'EOF'\n[%s]\nname=%s %s\n"+
-				"baseurl=%s%s/$basearch\nenabled=1\ngpgcheck=%d\nrepo_gpgcheck=1\ngpgkey=%skey.asc%s\nEOF",
-				id, id, r.Project, r.Name, url, dist, gpgcheck, root, creds)},
+				"baseurl=%s%s\nenabled=1\ngpgcheck=%d\nrepo_gpgcheck=1\ngpgkey=%skey.asc%s\nEOF",
+				id, id, r.Project, r.Name, url, baseDir, gpgcheck, root, creds)},
 			{"Install", "sudo dnf install <package>"},
 		}
 	case "arch":
@@ -253,7 +259,17 @@ func OSMirrorSteps(r *repomodel.Repo, up *mirrormodel.Upstream, root string) []S
 // ?component= and ?key=, the targets it keeps fresh giving the dist and components when not named.
 func (h *Handler) osMirrorSetup(c fiber.Ctx, r *repomodel.Repo, up *mirrormodel.Upstream) error {
 	root := URL(c, h.Runtime.Config, r)
-	switch mode := cmp.Or(c.Query("mode"), MirrorReplace); mode {
+	mode := cmp.Or(c.Query("mode"), MirrorReplace)
+	if up.Resign {
+		if mode == MirrorReplace && c.Query("mode") != "" {
+			return response.BadRequest(c, "the mirror signs the upstream's indexes again with its own key, a machine "+
+				"adds it as a repository of its own, mode add")
+		}
+
+		return h.resignedSetup(c, r, up, root)
+	}
+
+	switch mode {
 	case MirrorReplace:
 		return response.Success(c, SetupResponse{Format: up.Format, Mode: mode, Steps: OSMirrorSteps(r, up, root)})
 	case MirrorAdd:
@@ -284,6 +300,55 @@ func (h *Handler) osMirrorSetup(c fiber.Ctx, r *repomodel.Repo, up *mirrormodel.
 	default:
 		return response.BadRequest(c, "mode must be replace or add")
 	}
+}
+
+// resignedSetup answers the steps of a mirror signing the upstream's indexes again: those of a repository of its own,
+// its key at its root, for ?dist= and ?component=, the targets it keeps fresh giving them when not named.
+func (h *Handler) resignedSetup(c fiber.Ctx, r *repomodel.Repo, up *mirrormodel.Upstream, root string) error {
+	dist, component := c.Query("dist"), c.Query("component")
+	if !osUpstreamPath.MatchString(dist) || !osUpstreamPath.MatchString(component) {
+		return response.BadRequest(c, "dist and component take letters, digits and . _ ~ / -")
+	}
+
+	refresh, err := h.Runtime.Store.Mirror.Refresh(c.Context(), r.ID)
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	var targets []string
+	if refresh != nil {
+		targets = refresh.Targets
+	}
+
+	dist, components := sourceOf(up.Format, dist, component, targets)
+	if up.Format == "rpm" {
+		dist = rpmBaseDir(dist)
+	}
+
+	return response.Success(c, SetupResponse{Format: up.Format, Mode: MirrorAdd, Dist: dist,
+		Component: strings.Join(components, " "), Steps: SetupSteps(r, up.Format, root, dist, components)})
+}
+
+// rpmArches are the architectures dnf names a directory by, $basearch in a repository file.
+var rpmArches = []string{"x86_64", "aarch64", "ppc64le", "s390x", "i686", "armv7hl"}
+
+// rpmBaseDir is the directory above repodata a mirror's target names, its architecture said as $basearch, so one
+// repository file serves the machines of every architecture: el9/x86_64 is el9/$basearch, as pkgyard lays rpm out.
+func rpmBaseDir(dir string) string {
+	if dir == "" {
+		return ""
+	}
+
+	segs := strings.Split(dir, "/")
+	for i, s := range segs {
+		if slices.Contains(rpmArches, s) {
+			segs[i] = "$basearch"
+
+			return strings.Join(segs, "/")
+		}
+	}
+
+	return dir
 }
 
 // keyURL is true for an http or https address a shell word and a repository file hold as it is.

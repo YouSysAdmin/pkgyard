@@ -68,7 +68,9 @@ const modes: { value: MirrorSetupMode; title: string; sub: string }[] = [
     sub: 'Any other upstream, the machine does not name it',
   },
 ]
-const mode = ref<MirrorSetupMode>('replace')
+// A mirror signing the indexes again with its own key is added as a repository trusting that key.
+const resigned = computed(() => osMirror.value && !!props.info.upstream?.resign)
+const mode = ref<MirrorSetupMode>(resigned.value ? 'add' : 'replace')
 const adding = computed(() => osMirror.value && mode.value === 'add')
 const keyUrl = ref('')
 
@@ -129,7 +131,7 @@ const steps = computed(() => {
       </button>
     </div>
 
-    <div v-if="osMirror" class="segmented mb-4" role="tablist" aria-label="How">
+    <div v-if="osMirror && !resigned" class="segmented mb-4" role="tablist" aria-label="How">
       <button
         v-for="m in modes"
         :key="m.value"
@@ -168,7 +170,7 @@ const steps = computed(() => {
               spellcheck="false"
             />
           </div>
-          <div class="form-group">
+          <div v-if="!resigned" class="form-group">
             <label class="form-label" for="s-key">Upstream signing key URL</label>
             <input
               id="s-key"
@@ -181,8 +183,15 @@ const steps = computed(() => {
           </div>
         </div>
         <p v-if="adding" class="text-sm text-muted">
-          The mirror serves the indexes as the upstream signed them, the machine trusts the
-          upstream's key. The dist and components default to the ones the mirror keeps fresh.
+          <template v-if="resigned">
+            The mirror signs the upstream's indexes again with its own key, once the upstream's key
+            checked them. The machine trusts the mirror's key alone.
+          </template>
+          <template v-else>
+            The mirror serves the indexes as the upstream signed them, the machine trusts the
+            upstream's key.
+          </template>
+          The dist and components default to the ones the mirror keeps fresh.
         </p>
         <div class="form-row">
           <div v-if="format.dist && !osMirror" class="form-group">
@@ -241,7 +250,7 @@ const steps = computed(() => {
       <pre class="code-block m-0 setup-code">{{ s.code }}</pre>
     </div>
 
-    <p v-if="system" class="text-sm text-muted">
+    <p v-if="system || resigned" class="text-sm text-muted">
       Signed with key {{ repo.signing_key }},
       <span class="code-font">{{ repo.signing_key_fingerprint }}</span>. Its public half is at
       <a :href="`${info.url}key.asc`">key.asc</a>.

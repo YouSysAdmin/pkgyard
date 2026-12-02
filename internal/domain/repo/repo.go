@@ -10,6 +10,7 @@ import (
 
 	"github.com/yousysadmin/pkgyard/internal/core/env"
 	"github.com/yousysadmin/pkgyard/internal/core/eventbus"
+	"github.com/yousysadmin/pkgyard/internal/domain/mirror"
 	repomodel "github.com/yousysadmin/pkgyard/internal/models/repo"
 )
 
@@ -26,6 +27,9 @@ const ServePrefix = "/r"
 // Handler serves the repository routes.
 type Handler struct {
 	Runtime *env.Runtime
+
+	// Mirror fetches the keys an OS mirror's upstream signs with, from where it publishes them.
+	Mirror *mirror.Mirror
 }
 
 // URL is the address a client is pointed at for a repository: server.public_url when it is set, otherwise the

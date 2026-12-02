@@ -37,6 +37,13 @@ type createInput struct {
 	UpstreamUsername string `json:"upstream_username" validate:"max=256"`
 	UpstreamPassword string `json:"upstream_password" validate:"max=4096"`
 
+	// UpstreamKey is the keys an OS mirror's upstream signs with, armored or binary, or UpstreamKeyURL where the
+	// upstream publishes them. Resign signs the upstream's apt indexes again with the repository's key once they
+	// checked them.
+	UpstreamKey    string `json:"upstream_key"     validate:"max=1048576"`
+	UpstreamKeyURL string `json:"upstream_key_url" validate:"max=2048"`
+	Resign         bool   `json:"resign"`
+
 	SigningKey   string `json:"signing_key"   validate:"max=64"`
 	SignPackages string `json:"sign_packages" validate:"omitempty,oneof=off unsigned all"`
 }
@@ -64,6 +71,12 @@ type updateInput struct {
 	// UpstreamUsername and UpstreamPassword set what an OCI repository signs in to its upstream with, "" for none.
 	UpstreamUsername *string `json:"upstream_username" validate:"omitempty,max=256"`
 	UpstreamPassword *string `json:"upstream_password" validate:"omitempty,max=4096"`
+
+	// UpstreamKey sets the keys an OS mirror's upstream signs with, "" for none, UpstreamKeyURL fetches them from
+	// where the upstream publishes them. Resign turns signing the indexes again on or off.
+	UpstreamKey    *string `json:"upstream_key"     validate:"omitempty,max=1048576"`
+	UpstreamKeyURL *string `json:"upstream_key_url" validate:"omitempty,max=2048"`
+	Resign         *bool   `json:"resign"`
 
 	SigningKey   *string `json:"signing_key"   validate:"omitempty,max=64"`
 	SignPackages *string `json:"sign_packages" validate:"omitempty,oneof=off unsigned all"`

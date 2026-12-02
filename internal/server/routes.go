@@ -158,6 +158,7 @@ func registerRoutes(app *fiber.App, rt *env.Runtime) {
 	api.perm(del, "/repos/:repo/snapshots/:format/:dist", packages, remove, ph.DeleteSnapshot)
 
 	mi := mirror.New(rt)
+	rh.Mirror = mi
 	oh := &oci.Handler{Runtime: rt, Mirror: mi}
 	api.perm(get, "/repos/:repo/images", packages, read, oh.Images)
 	api.perm(del, "/repos/:repo/images/tag", packages, remove, oh.DeleteTag)

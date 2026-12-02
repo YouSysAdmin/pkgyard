@@ -248,6 +248,10 @@ export interface RepoInfo {
     proxy: string
     username: string
     has_password: boolean
+    /** The keys an OS mirror's upstream signs with. */
+    key_fingerprints?: string[]
+    /** An apt mirror signs the upstream's indexes again with the repository's key. */
+    resign?: boolean
     created_at: string
   }
   cache?: { format: RepoFormat; entries: number; bytes: number }

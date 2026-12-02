@@ -41,6 +41,11 @@ export interface UpdateRepoPayload {
   /** What an OCI repository signs in to its upstream with, "" for none. */
   upstream_username?: string
   upstream_password?: string
+  /** The keys an OS mirror's upstream signs with, armored, or where the upstream publishes them. */
+  upstream_key?: string
+  upstream_key_url?: string
+  /** An apt mirror signs the upstream's indexes again with the repository's key. */
+  resign?: boolean
   visibility?: Visibility
   description?: string
   signing_key?: string

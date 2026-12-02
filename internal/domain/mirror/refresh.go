@@ -191,6 +191,11 @@ func (t *targetRun) refresh(ctx context.Context, target string) ([]string, []str
 		return t.rpm(ctx, target)
 	case "arch":
 		db := segs[0] + "/os/" + segs[1] + "/" + segs[0] + ".db"
+		// A mirror signing again mirrors a repository laid out as pkgyard's, <arch>/<name>.db.
+		if t.up.Resign {
+			db = segs[1] + "/" + ArchDatabase(t.up) + ".db"
+		}
+
 		paths, err := t.fresh(ctx, true, db, db+".sig")
 
 		return paths, nil, err
@@ -210,6 +215,10 @@ func (t *targetRun) apt(ctx context.Context, dist, component, arch string) ([]st
 	release, err := t.index(ctx, base+"InRelease")
 	if err != nil {
 		return nil, nil, err
+	}
+
+	if err := CheckRelease(t.up, release); err != nil {
+		return nil, nil, fmt.Errorf("%sInRelease: %w", base, err)
 	}
 
 	byHash := strings.Contains(string(release), "\nAcquire-By-Hash: yes")

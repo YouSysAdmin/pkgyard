@@ -170,6 +170,11 @@ tasks:
     cmds:
       - bash scripts/e2e-osmirror.sh
 
+  e2e-resign:
+    desc: an apt mirror of another repository signing its indexes again, a Debian container trusting the mirror alone
+    cmds:
+      - bash scripts/e2e-resign.sh
+
   e2e-oci:
     desc: OCI end to end, the docker CLI of this machine pushing and pulling images of two architectures, private and public
     cmds:
@@ -206,6 +211,7 @@ tasks:
       - task: e2e-pypi
       - task: e2e-oci
       - task: e2e-osmirror
+      - task: e2e-resign
 
   # The Markdown is laid out by prettier, the console's own copy.
   docs-format:

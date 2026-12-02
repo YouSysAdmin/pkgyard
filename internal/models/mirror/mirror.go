@@ -23,10 +23,17 @@ type Upstream struct {
 
 	// Username and Password sign in to the upstream, the password sealed, never answered, HasPassword says there is
 	// one.
-	Username    string    `json:"username"`
-	Password    string    `json:"-"`
-	HasPassword bool      `json:"has_password"`
-	CreatedAt   time.Time `json:"created_at"`
+	Username    string `json:"username"`
+	Password    string `json:"-"`
+	HasPassword bool   `json:"has_password"`
+
+	// Key is the keys an OS mirror's upstream signs with, armored, KeyFingerprints theirs, set where it is answered.
+	// Resign signs the upstream's indexes again with the repository's key once Key checked them, machines trusting
+	// the mirror's key.
+	Key             string    `json:"-"`
+	KeyFingerprints []string  `json:"key_fingerprints,omitempty"`
+	Resign          bool      `json:"resign"`
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 // IsPrivate reports whether a name is one the upstream is never asked for.

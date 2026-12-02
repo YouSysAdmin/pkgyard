@@ -51,6 +51,36 @@ kept for good, fetched once however many machines ask, read from the bucket by a
 update upstream between two requests never mixes indexes of two versions. While the upstream does not answer, what
 is kept is served. A redirect of the upstream, to https or to a CDN, is followed.
 
+## Signing again
+
+A mirror of a repository the machines cannot reach, another pkgyard across a network boundary say, signs the
+upstream's indexes again with a key of its own. What the upstream signed is checked against the keys it signs with
+first, and what they did not sign is answered with a 502 and never signed, so a machine keeps the indexes it had.
+Machines then trust the mirror's key, at its root as for any repository, are set up with the steps of a repository
+of its own, and need no way to the upstream nor its key.
+
+| Format | Signed again                                                               | Upstream key |
+| ------ | -------------------------------------------------------------------------- | ------------ |
+| apt    | `InRelease`, `Release.gpg`, the rest named by digest in the Release        | OpenPGP      |
+| rpm    | `repomd.xml.asc`, the rest named by digest, packages keep their signature  | OpenPGP      |
+| pacman | the database, without the packages' signatures, its `.sig`, each package's | OpenPGP      |
+| apk    | the `APKINDEX` signature, packages named by digest in it                   | RSA, PEM     |
+
+The mirror's key signs apk indexes with its RSA half, so an apk mirror needs an RSA key. A pacman mirror serves the
+database under its own name, `<arch>/<repo>.db`, the upstream's is the last segment of its address.
+
+```sh
+echo "$UPSTREAM_READ_TOKEN" | pkgyard repo create kit --upstream https://pkgs.acme.example/r/acme/kit/apt \
+  --upstream-format apt --upstream-password-stdin --resign \
+  --upstream-key-url https://pkgs.acme.example/r/acme/kit/key.gpg
+pkgyard repo setup kit --dist trixie
+```
+
+The upstream's key is fetched by the server through the upstream's proxy, with its credentials when the address is
+the upstream's own origin, or given as a file with `--upstream-key-file`. The mirror signs with `--key`, the
+project's default when not given. A refresh of an apt mirror checks the InRelease it fetches too, a failure shown on the Refresh tab.
+The steps add the mirror as a repository of its own, `--mode add`, the upstream's sources on a machine left alone.
+
 ## What the upstream offers
 
 The Upstream tab lists what the upstream offers, read out of the indexes the mirror keeps (apt's Packages of each

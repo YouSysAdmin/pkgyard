@@ -40,6 +40,8 @@ type repoInfo struct {
 		Proxy       string   `json:"proxy"`
 		Username    string   `json:"username"`
 		HasPassword bool     `json:"has_password"`
+		Keys        []string `json:"key_fingerprints"`
+		Resign      bool     `json:"resign"`
 	} `json:"upstream"`
 	Cache *struct {
 		Entries int   `json:"entries"`
@@ -191,6 +193,12 @@ func printRepo(w io.Writer, asJSON bool, info *repoInfo) error {
 		if len(u.Private) > 0 {
 			printLine(w, "never asks it for %s\n", strings.Join(u.Private, ", "))
 		}
+		if len(u.Keys) > 0 {
+			printLine(w, "the upstream signs with %s\n", strings.Join(u.Keys, ", "))
+		}
+		if u.Resign {
+			printLine(w, "its indexes signed again with %s, %s\n", r.SigningKey, r.SigningKeyFingerprint)
+		}
 	}
 	if r.Description != "" {
 		printLine(w, "%s\n", r.Description)
@@ -245,7 +253,8 @@ func newRepoPublishCmd(f *remoteFlags) *cobra.Command {
 
 func newRepoCreateCmd(f *remoteFlags) *cobra.Command {
 	var description, key, sign, repoType, upstream, proxy, upstreamUser, upstreamFormat string
-	var passwordStdin bool
+	var keyFile, keyURL string
+	var passwordStdin, resign bool
 	var protect []string
 	var public, browse bool
 	var keep int
@@ -259,6 +268,8 @@ func newRepoCreateCmd(f *remoteFlags) *cobra.Command {
   pkgyard repo create py --type pypi --upstream https://pypi.org/simple --private-name 'acme-*'
   pkgyard repo create containers --type oci
   pkgyard repo create debian --upstream https://deb.debian.org/debian --upstream-format apt --public
+  pkgyard repo create kit --upstream https://pkgs.acme.example/r/acme/kit/apt --upstream-format apt \
+    --resign --upstream-key-url https://pkgs.acme.example/r/acme/kit/key.gpg
   echo "$HUB_TOKEN" | pkgyard repo create hub --type oci --upstream https://registry-1.docker.io \
     --upstream-user acme --upstream-password-stdin`,
 		Args: exactArgs(1),
@@ -275,6 +286,12 @@ func newRepoCreateCmd(f *remoteFlags) *cobra.Command {
 				"upstream_format": upstreamFormat}
 			if cmd.Flags().Changed("protect") {
 				body["protected_tags"] = usage.SplitList(protect)
+			}
+			if err := upstreamKey(body, keyFile, keyURL); err != nil {
+				return err
+			}
+			if resign {
+				body["resign"] = true
 			}
 			if passwordStdin {
 				if body["upstream_password"], err = readSecretLine(cmd); err != nil {
@@ -306,8 +323,42 @@ func newRepoCreateCmd(f *remoteFlags) *cobra.Command {
 	cmd.Flags().StringSliceVar(&protect, "protect", nil, protectHelp)
 	cmd.Flags().StringVar(&upstreamFormat, "upstream-format", "", "a system repository mirroring an OS repository, "+
 		"its format: apt, rpm, arch or apk, with --upstream its address")
+	cmd.Flags().BoolVar(&resign, "resign", false, resignHelp)
+	cmd.Flags().StringVar(&keyFile, "upstream-key-file", "", upstreamKeyFileHelp)
+	cmd.Flags().StringVar(&keyURL, "upstream-key-url", "", upstreamKeyURLHelp)
 
 	return cmd
+}
+
+// The keys an OS mirror's upstream signs with, and signing its indexes again with the repository's key.
+const (
+	resignHelp = "an apt mirror signs the upstream's indexes again with its own key (--key, the project's default " +
+		"when not given), once the upstream's keys checked them, machines trusting the mirror's key alone"
+	upstreamKeyFileHelp = "a file of the keys the upstream signs its indexes with, armored or binary"
+	upstreamKeyURLHelp  = "where the upstream publishes the keys it signs with, fetched by the server through the " +
+		"upstream's proxy, with its credentials on its own origin"
+)
+
+// upstreamKey puts the keys of --upstream-key-file or the address of --upstream-key-url into a request's body.
+func upstreamKey(body map[string]any, file, address string) error {
+	if file != "" && address != "" {
+		return usage.Errorf("--upstream-key-file and --upstream-key-url go apart")
+	}
+
+	if address != "" {
+		body["upstream_key_url"] = address
+	}
+
+	if file != "" {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return usage.Errorf("--upstream-key-file: %v", err)
+		}
+
+		body["upstream_key"] = string(data)
+	}
+
+	return nil
 }
 
 // protectHelp says what --protect sets.
@@ -345,7 +396,8 @@ func newRepoSetCmd(f *remoteFlags) *cobra.Command {
 	var keep int
 	var arches, privateNames []string
 	var upstream, proxy, upstreamUser string
-	var noUpstream, passwordStdin, noPassword bool
+	var noUpstream, passwordStdin, noPassword, resign bool
+	var keyFile, keyURL string
 	var protect []string
 	cmd := &cobra.Command{
 		Use:   "set <repo>",
@@ -409,6 +461,14 @@ func newRepoSetCmd(f *remoteFlags) *cobra.Command {
 				body["upstream_password"] = ""
 			}
 
+			if err := upstreamKey(body, keyFile, keyURL); err != nil {
+				return err
+			}
+
+			if cmd.Flags().Changed("resign") {
+				body["resign"] = resign
+			}
+
 			if passwordStdin {
 				password, err := readSecretLine(cmd)
 				if err != nil {
@@ -463,6 +523,9 @@ func newRepoSetCmd(f *remoteFlags) *cobra.Command {
 	cmd.Flags().StringVar(&upstreamUser, "upstream-user", "", upstreamUserHelp+", --upstream-user= for none")
 	cmd.Flags().BoolVar(&passwordStdin, "upstream-password-stdin", false, upstreamPasswordHelp)
 	cmd.Flags().BoolVar(&noPassword, "no-upstream-password", false, "drop the upstream's password")
+	cmd.Flags().BoolVar(&resign, "resign", false, resignHelp+", --resign=false to stop")
+	cmd.Flags().StringVar(&keyFile, "upstream-key-file", "", upstreamKeyFileHelp)
+	cmd.Flags().StringVar(&keyURL, "upstream-key-url", "", upstreamKeyURLHelp)
 	cmd.Flags().StringSliceVar(&protect, "protect", nil,
 		"a tag of an oci repository --keep never drops, a glob as release-*, repeated, --protect= for none")
 

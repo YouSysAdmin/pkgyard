@@ -35,7 +35,7 @@ func scanUpstream(row database.Scanner) (*mirrormodel.Upstream, error) {
 	u := &mirrormodel.Upstream{}
 	var ttl int
 	if err := row.Scan(&u.RepoID, &u.Format, &u.URL, &ttl, database.JSON(&u.Private), &u.Proxy, &u.Username,
-		&u.Password, &u.CreatedAt); err != nil {
+		&u.Password, &u.Key, &u.Resign, &u.CreatedAt); err != nil {
 		return nil, err
 	}
 
@@ -49,8 +49,8 @@ func scanUpstream(row database.Scanner) (*mirrormodel.Upstream, error) {
 	return u, nil
 }
 
-const upstreamSelect = `SELECT repo_id, format, url, metadata_ttl, private, proxy, username, password, created_at
-	FROM repo_upstreams`
+const upstreamSelect = `SELECT repo_id, format, url, metadata_ttl, private, proxy, username, password,
+	upstream_key, resign, created_at FROM repo_upstreams`
 
 // Upstreams lists a repository's upstreams.
 func (s *Store) Upstreams(ctx context.Context, repoID string) ([]*mirrormodel.Upstream, error) {
@@ -84,13 +84,13 @@ func (s *Store) SetUpstream(ctx context.Context, u *mirrormodel.Upstream) error 
 
 		_, err := tx.Exec(ctx, `
 			INSERT INTO repo_upstreams (repo_id, format, url, metadata_ttl, private, proxy, username, password,
-				created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+				upstream_key, resign, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT (repo_id, format) DO UPDATE SET url = excluded.url, metadata_ttl = excluded.metadata_ttl,
 				private = excluded.private, proxy = excluded.proxy, username = excluded.username,
-				password = excluded.password`,
+				password = excluded.password, upstream_key = excluded.upstream_key, resign = excluded.resign`,
 			u.RepoID, u.Format, u.URL, int(u.MetadataTTL/time.Second), database.MustJSON(nonNil(u.Private)), u.Proxy,
-			u.Username, u.Password, u.CreatedAt)
+			u.Username, u.Password, u.Key, u.Resign, u.CreatedAt)
 
 		return err
 	})

@@ -26,6 +26,7 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/domain/project"
 	"github.com/yousysadmin/pkgyard/internal/domain/pypi"
 	"github.com/yousysadmin/pkgyard/internal/domain/repo"
+	"github.com/yousysadmin/pkgyard/internal/domain/signingkey"
 	tokenmodel "github.com/yousysadmin/pkgyard/internal/models/accesstoken"
 	"github.com/yousysadmin/pkgyard/internal/models/permission"
 	projectmodel "github.com/yousysadmin/pkgyard/internal/models/project"
@@ -154,9 +155,23 @@ func (h *Handler) Serve(c fiber.Ctx) error {
 
 	if len(ups) > 0 {
 		up := ups[0]
+		// A mirror that signs the upstream's indexes again serves the key machines trust, its own.
+		if up.Resign && !dir && isKey(p) && r.SigningKeyID != "" {
+			return h.key(c, r, p)
+		}
+
 		name, rest, _ := strings.Cut(p, "/")
 		if dir || name != up.Format || rest == "" || h.Mirror == nil {
 			return response.NotFound(c, "not found")
+		}
+
+		if mirror.Resigned(up, rest, r.Name) {
+			signer, err := signingkey.Signer(c.Context(), h.Runtime, r.SigningKeyID)
+			if err != nil {
+				return response.Internal(c, err)
+			}
+
+			return h.Mirror.Resign(c, up, rest, r.Visibility == repomodel.Public, signer, r.Name)
 		}
 
 		return h.Mirror.Serve(c, up, rest, r.Visibility == repomodel.Public)

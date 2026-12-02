@@ -14,6 +14,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 
 	"github.com/yousysadmin/pkgyard/internal/core/ids"
+	"github.com/yousysadmin/pkgyard/internal/core/pgp"
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	"github.com/yousysadmin/pkgyard/internal/core/validation"
 	"github.com/yousysadmin/pkgyard/internal/database"
@@ -101,6 +102,7 @@ func (h *Handler) answerWith(c fiber.Ctx, r *repomodel.Repo, write func(fiber.Ct
 
 		if answer.Upstream != nil {
 			format = answer.Upstream.Format
+			answer.Upstream.KeyFingerprints = mirror.KeyFingerprints(answer.Upstream)
 		}
 	} else if answer.Upstream, err = h.Runtime.Store.Mirror.Upstream(c.Context(), r.ID, format); err != nil {
 		return response.Internal(c, err)
@@ -222,8 +224,8 @@ func (h *Handler) createOSMirror(c fiber.Ctx, rc *domain.RequestContext, r *repo
 			"arch or apk")
 	}
 
-	if field := systemOnly(len(in.Architectures) > 0, in.Browse, in.KeepVersions > 0, in.SigningKey != "",
-		in.SignPackages != ""); field != "" {
+	if field := systemOnly(len(in.Architectures) > 0, in.Browse, in.KeepVersions > 0,
+		in.SigningKey != "" && !in.Resign, in.SignPackages != ""); field != "" {
 		return response.BadRequest(c, field+" is a repository's that holds what is uploaded, not a mirror's")
 	}
 
@@ -232,8 +234,13 @@ func (h *Handler) createOSMirror(c fiber.Ctx, rc *domain.RequestContext, r *repo
 	}
 
 	plan, err := h.planUpstream(c, r, upstreamChange{URL: &in.Upstream, Proxy: given(&in.Proxy),
-		Format: in.UpstreamFormat, Username: given(&in.UpstreamUsername), Password: given(&in.UpstreamPassword)})
+		Format: in.UpstreamFormat, Username: given(&in.UpstreamUsername), Password: given(&in.UpstreamPassword),
+		Key: given(&in.UpstreamKey), KeyURL: given(&in.UpstreamKeyURL), Resign: &in.Resign})
 	if err != nil {
+		return err
+	}
+
+	if err := h.resignKey(c, r, plan, in.SigningKey); err != nil {
 		return err
 	}
 
@@ -360,8 +367,13 @@ func (h *Handler) Update(c fiber.Ctx) error {
 	}
 
 	if osUp != nil {
+		resign := osUp.Resign
+		if in.Resign != nil {
+			resign = *in.Resign
+		}
+
 		if field := systemOnly(in.Architectures != nil, in.Browse != nil, in.KeepVersions != nil,
-			in.SigningKey != nil, in.SignPackages != nil); field != "" {
+			in.SigningKey != nil && !resign, in.SignPackages != nil); field != "" {
 			return response.BadRequest(c, field+" is a repository's that holds what is uploaded, not a mirror's")
 		}
 	}
@@ -466,8 +478,13 @@ func (h *Handler) Update(c fiber.Ctx) error {
 	}
 
 	plan, err := h.planUpstream(c, r, upstreamChange{URL: in.Upstream, Private: in.UpstreamPrivate, Proxy: in.Proxy,
-		Username: in.UpstreamUsername, Password: in.UpstreamPassword})
+		Username: in.UpstreamUsername, Password: in.UpstreamPassword, Key: in.UpstreamKey, KeyURL: in.UpstreamKeyURL,
+		Resign: in.Resign})
 	if err != nil {
+		return err
+	}
+
+	if err := h.resignKey(c, r, plan, ""); err != nil {
 		return err
 	}
 
@@ -556,16 +573,12 @@ func IsRSA(k *keymodel.Key) bool { return strings.HasPrefix(k.Algorithm, "rsa") 
 // ClearCache drops everything a mirror has cached, every file asked for again of its upstream. The blobs nothing
 // names any more are collected later.
 func (h *Handler) ClearCache(c fiber.Ctx) error {
-	r, err := Load(c, h.Runtime.Store, c.Params("repo"))
+	r, format, err := h.mirrorFormat(c)
 	if err != nil {
 		return err
 	}
 
-	if r.Type == repomodel.System {
-		return response.BadRequest(c, "a system repository mirrors nothing, it has no cache")
-	}
-
-	n, err := h.Runtime.Store.Mirror.DropEntries(c.Context(), r.ID, string(r.Type), nil, []string{""})
+	n, err := h.Runtime.Store.Mirror.DropEntries(c.Context(), r.ID, format, nil, []string{""})
 	if err != nil {
 		return response.Internal(c, err)
 	}
@@ -640,6 +653,10 @@ type upstreamChange struct {
 	URL, Proxy, Username, Password *string
 	Private                        *[]string
 
+	// Key and KeyURL set the keys an OS mirror's upstream signs with, Resign turns signing its indexes again on.
+	Key, KeyURL *string
+	Resign      *bool
+
 	// Format is a system repository's upstream's, apt, rpm, arch or apk, the one it has when empty.
 	Format string
 }
@@ -676,8 +693,13 @@ type upstreamPlan struct {
 // A nil plan changes nothing.
 func (h *Handler) planUpstream(c fiber.Ctx, r *repomodel.Repo, ch upstreamChange) (*upstreamPlan, error) {
 	raw, private, proxy := ch.URL, ch.Private, ch.Proxy
-	if raw == nil && private == nil && proxy == nil && ch.Username == nil && ch.Password == nil {
+	if raw == nil && private == nil && proxy == nil && ch.Username == nil && ch.Password == nil && ch.Key == nil &&
+		ch.KeyURL == nil && ch.Resign == nil {
 		return nil, nil
+	}
+
+	if r.Type != repomodel.System && (ch.Key != nil || ch.KeyURL != nil || ch.Resign != nil) {
+		return nil, response.BadRequest(c, "the upstream's key and signing its indexes again are an OS mirror's")
 	}
 
 	format := string(r.Type)
@@ -796,7 +818,102 @@ func (h *Handler) planUpstream(c fiber.Ctx, r *repomodel.Repo, ch upstreamChange
 		}
 	}
 
+	if err := h.planKey(c, up, ch); err != nil {
+		return nil, err
+	}
+
 	return &upstreamPlan{set: up}, nil
+}
+
+// planKey sets the keys an OS mirror's upstream signs with, given or fetched from where the upstream publishes them,
+// and whether its indexes are signed again, which needs those keys.
+func (h *Handler) planKey(c fiber.Ctx, up *mirrormodel.Upstream, ch upstreamChange) error {
+	if ch.KeyURL != nil && *ch.KeyURL != "" {
+		if ch.Key != nil {
+			return response.BadRequest(c, "the upstream's key is given or fetched, not both")
+		}
+
+		if h.Mirror == nil {
+			return response.Internal(c, errors.New("no mirror to fetch the upstream's key with"))
+		}
+
+		data, err := h.Mirror.FetchKey(c.Context(), up, strings.TrimSpace(*ch.KeyURL))
+		if err != nil {
+			return response.BadRequest(c, "fetching the upstream's key: "+err.Error())
+		}
+
+		key := string(data)
+		ch.Key = &key
+	}
+
+	if ch.Key != nil {
+		up.Key = ""
+		if strings.TrimSpace(*ch.Key) != "" {
+			ring, err := pgp.ParseKeyring([]byte(*ch.Key))
+			if err != nil {
+				return response.BadRequest(c, "the upstream's key: "+err.Error())
+			}
+
+			// apk signs its index with RSA keys kept as PEM, the other formats with OpenPGP keys.
+			if ring.IsRSA() != (up.Format == "apk") {
+				return response.BadRequest(c, "the upstream's key: apk's are RSA public keys in PEM, the other "+
+					"formats' OpenPGP public keys")
+			}
+
+			if up.Key, err = ring.Armored(); err != nil {
+				return response.Internal(c, err)
+			}
+		}
+	}
+
+	if ch.Resign != nil {
+		up.Resign = *ch.Resign
+	}
+
+	if up.Resign && !slices.Contains(mirror.ResignFormats, up.Format) {
+		return response.BadRequest(c, "a mirror signs the indexes of "+strings.Join(mirror.ResignFormats, ", ")+
+			" again, not of "+up.Format)
+	}
+
+	if up.Resign && up.Key == "" {
+		return response.BadRequest(c, "signing the upstream's indexes again needs the keys it signs them with, "+
+			"upstream_key or upstream_key_url")
+	}
+
+	return nil
+}
+
+// resignKey gives a mirror that signs its upstream's indexes again a key of its own when it has none, the one ref
+// names or the project's default.
+func (h *Handler) resignKey(c fiber.Ctx, r *repomodel.Repo, p *upstreamPlan, ref string) error {
+	if p == nil || p.set == nil || !p.set.Resign {
+		return nil
+	}
+
+	var key *keymodel.Key
+	var err error
+	switch {
+	case ref != "" || r.SigningKeyID == "":
+		key, err = h.key(c, ref)
+	case p.set.Format == "apk":
+		key, err = h.keyIn(c, r.ProjectID, r.SigningKey)
+	default:
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	// apk's index is signed with the key's RSA half.
+	if p.set.Format == "apk" && !IsRSA(key) {
+		return response.BadRequest(c, fmt.Sprintf("an apk mirror signs its index with an RSA key, %s is %s",
+			key.Name, key.Algorithm))
+	}
+
+	r.SigningKeyID, r.SigningKey, r.SigningKeyFingerprint = key.ID, key.Name, key.Fingerprint
+
+	return nil
 }
 
 // applyUpstream writes a plan of planUpstream.

@@ -118,3 +118,16 @@ func TestKeyURL(t *testing.T) {
 		}
 	}
 }
+
+func TestRPMBaseDir(t *testing.T) {
+	for in, want := range map[string]string{
+		"el9/x86_64":         "el9/$basearch",
+		"9/BaseOS/x86_64/os": "9/BaseOS/$basearch/os",
+		"el9":                "el9",
+		"":                   "",
+	} {
+		if got := rpmBaseDir(in); got != want {
+			t.Errorf("rpmBaseDir(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
