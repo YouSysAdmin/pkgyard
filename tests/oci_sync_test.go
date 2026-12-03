@@ -37,7 +37,13 @@ func TestOCISync(t *testing.T) {
 	// The upstream: team/app with tags 1.8, 1.9, 1.10 and 2.0, 1.10 an index of amd64, arm64 and s390x images.
 	paths := map[string][]byte{}
 	ctypes := map[string]string{}
+	// Each image is built once: a map's keys come out in any order, so another build may be another digest.
+	built := map[string][]byte{}
 	image := func(arch string) []byte {
+		if m, ok := built[arch]; ok {
+			return m
+		}
+
 		config := []byte(`{"architecture":"` + arch + `","os":"linux"}`)
 		layer := []byte("layer of " + arch)
 		paths["/v2/team/app/blobs/"+sha(config)] = config
@@ -47,6 +53,7 @@ func TestOCISync(t *testing.T) {
 			"layers": []any{map[string]any{"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": sha(layer), "size": len(layer)}}})
 		paths["/v2/team/app/manifests/"+sha(m)] = m
 		ctypes["/v2/team/app/manifests/"+sha(m)] = "application/vnd.oci.image.manifest.v1+json"
+		built[arch] = m
 
 		return m
 	}
@@ -145,9 +152,9 @@ func TestOCISync(t *testing.T) {
 		return pinned, all
 	}
 
-	// 1.10's index, two manifests and their four blobs, 1.9's manifest, its blobs those of 1.10's amd64 image, and
-	// the tag list unpinned.
-	if pinned, all := cached(); pinned != 8 || all != 9 {
+	// 1.10's index by its tag and its digest, two manifests and their four blobs, 1.9's manifest, by its digest that
+	// of 1.10's amd64 image, its blobs that image's, and the tag list unpinned.
+	if pinned, all := cached(); pinned != 9 || all != 10 {
 		t.Errorf("cached %d, %d pinned", all, pinned)
 	}
 
@@ -155,7 +162,7 @@ func TestOCISync(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if pinned, all := cached(); pinned != 8 || all != 8 {
+	if pinned, all := cached(); pinned != 9 || all != 9 {
 		t.Errorf("after eviction cached %d, %d pinned", all, pinned)
 	}
 

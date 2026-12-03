@@ -50,6 +50,13 @@ func (h *Handler) mirrored(c fiber.Ctx, req Request) error {
 			return err
 		}
 
+		// A manifest asked for by a tag is kept by its digest too, as the client asks for it next.
+		if _, isDigest := digestHex(req.Path.Ref); !isDigest {
+			if err := h.Mirror.Alias(c.Context(), req.Upstream, e, "manifests/"+image+"/sha256:"+e.BlobHash); err != nil {
+				return response.Internal(c, err)
+			}
+		}
+
 		// The manifest's digest is that of its bytes, whatever the upstream said.
 		c.Set("Docker-Content-Digest", "sha256:"+e.BlobHash)
 

@@ -157,6 +157,11 @@ func TestOCIMirror(t *testing.T) {
 		t.Errorf("the tag was asked for %d times, once refused and once with the token", n)
 	}
 
+	// The manifest fetched by its tag is served by its digest from the cache, as containerd asks for it next.
+	if n := registry.times("/v2/team/hello/manifests/" + sha(manifest)); n != 0 {
+		t.Errorf("the manifest by digest was asked of the upstream %d times", n)
+	}
+
 	if n := auth.times("/token"); n != 1 {
 		t.Errorf("a token was asked for %d times", n)
 	}

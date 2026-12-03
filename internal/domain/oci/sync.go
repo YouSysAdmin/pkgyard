@@ -145,7 +145,7 @@ func (s *Syncer) run(ctx context.Context, r *ocimodel.SyncRule) ([]string, error
 
 // matching are the upstream's tags of the image a rule's glob matches, the newest keep by a version sort.
 func (s *Syncer) matching(ctx context.Context, up *mirrormodel.Upstream, r *ocimodel.SyncRule) ([]string, error) {
-	_, raw, err := s.mirror.Read(ctx, up, "tags/"+r.Image, readMax)
+	_, raw, err := s.mirror.ReadFresh(ctx, up, "tags/"+r.Image, readMax)
 	if err != nil {
 		return nil, err
 	}
@@ -176,8 +176,14 @@ func (s *Syncer) tag(ctx context.Context, up *mirrormodel.Upstream, r *ocimodel.
 ) {
 	paths := []string{}
 	manifest := func(ref string) (*manifestBody, error) {
+		// A tag is asked of the upstream each run, it may have moved. A digest is read through the cache.
 		p := "manifests/" + r.Image + "/" + ref
-		e, raw, err := s.mirror.Read(ctx, up, p, readMax)
+		read := s.mirror.Read
+		if _, isDigest := digestHex(ref); !isDigest {
+			read = s.mirror.ReadFresh
+		}
+
+		e, raw, err := read(ctx, up, p, readMax)
 		if err != nil {
 			return nil, err
 		}
@@ -192,6 +198,14 @@ func (s *Syncer) tag(ctx context.Context, up *mirrormodel.Upstream, r *ocimodel.
 		}
 
 		paths = append(paths, p)
+		if _, isDigest := digestHex(ref); !isDigest {
+			byDigest := "manifests/" + r.Image + "/sha256:" + e.BlobHash
+			if err := s.mirror.Alias(ctx, up, e, byDigest); err != nil {
+				return nil, err
+			}
+
+			paths = append(paths, byDigest)
+		}
 
 		return &mb, nil
 	}

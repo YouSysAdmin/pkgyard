@@ -30,6 +30,9 @@ import (
 // missingFor is how long an upstream's 404 is remembered, so a client asking again does not ask the upstream again.
 const missingFor = time.Minute
 
+// staleWait is how long a client with a cached copy waits for the upstream to confirm or replace it.
+const staleWait = 5 * time.Second
+
 // Requests counts what a mirror answered with: a fresh copy (hit), a fetch (miss), a copy the upstream confirmed
 // (revalidated), a copy served because the upstream did not answer (stale), or nothing (error).
 var Requests = metrics.NewCounter("pkgyard_mirror_requests_total", "Mirror requests, by how they were answered.",
@@ -85,9 +88,10 @@ type Mirror struct {
 
 // fetch is one request to an upstream that every client asking for the same path waits for.
 type fetch struct {
-	done  chan struct{}
-	entry *mirrormodel.Entry
-	err   error
+	done   chan struct{}
+	entry  *mirrormodel.Entry
+	result string
+	err    error
 }
 
 // New builds a mirror whose upstream requests refuse a private address unless mirror.allow_private, through the
@@ -188,7 +192,16 @@ func (m *Mirror) GetFrom(ctx context.Context, up *mirrormodel.Upstream, path str
 		return cached, nil
 	}
 
-	fresh, result, err := m.refresh(ctx, up, policy, path, cached, target)
+	// A client holding nothing waits for the upstream. One with a copy waits staleWait, then is served the copy while
+	// the fetch goes on for the next client: a slow upstream never outlasts a client's own timeout.
+	wait := ctx
+	if cached != nil && cached.Status == http.StatusOK {
+		var cancel context.CancelFunc
+		wait, cancel = context.WithTimeout(ctx, staleWait)
+		defer cancel()
+	}
+
+	fresh, result, err := m.refresh(wait, up, policy, path, cached, target)
 	if errors.Is(err, ErrNotListed) {
 		return nil, err
 	}
@@ -196,8 +209,12 @@ func (m *Mirror) GetFrom(ctx context.Context, up *mirrormodel.Upstream, path str
 	if err != nil {
 		if cached != nil && cached.Status == http.StatusOK {
 			Requests.Add("stale")
-			m.rt.Log.Warn("mirror upstream failed, served what was cached", "format", up.Format, "path", path,
-				"err", err)
+			msg := "mirror upstream failed, served what was cached"
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				msg = "mirror upstream slow, served what was cached"
+			}
+
+			m.rt.Log.Warn(msg, "format", up.Format, "path", path, "err", err)
 
 			return cached, nil
 		}
@@ -246,6 +263,13 @@ func (m *Mirror) Read(ctx context.Context, up *mirrormodel.Upstream, p string, m
 	[]byte, error,
 ) {
 	return m.read(ctx, m.Get, up, p, max)
+}
+
+// ReadFresh is Read of the upstream's answer now, as Fetch gets it, a failure never served stale.
+func (m *Mirror) ReadFresh(ctx context.Context, up *mirrormodel.Upstream, p string, max int64) (*mirrormodel.Entry,
+	[]byte, error,
+) {
+	return m.read(ctx, m.Fetch, up, p, max)
 }
 
 // getter is Get or Fetch.
@@ -304,6 +328,26 @@ func (m *Mirror) Forward(ctx context.Context, up *mirrormodel.Upstream, method, 
 	return client.Do(req)
 }
 
+// Alias keeps a cached entry under path too, the same blob and headers, as a file kept for good: a manifest fetched by
+// a tag is then served by its digest, which is how containerd asks for it next. A path that holds it already is left.
+func (m *Mirror) Alias(ctx context.Context, up *mirrormodel.Upstream, e *mirrormodel.Entry, path string) error {
+	kept, err := m.rt.Store.Mirror.Entry(ctx, up.RepoID, up.Format, path)
+	if err != nil {
+		return err
+	}
+
+	if kept != nil && kept.Status == http.StatusOK && kept.BlobHash == e.BlobHash {
+		return nil
+	}
+
+	now := time.Now().UTC()
+	alias := &mirrormodel.Entry{RepoID: up.RepoID, Format: up.Format, Path: path, Status: http.StatusOK,
+		BlobHash: e.BlobHash, Size: e.Size, Headers: e.Headers, Immutable: true, FetchedAt: now, ExpiresAt: now,
+		LastAccessAt: now}
+
+	return m.rt.Store.Mirror.PutEntry(ctx, alias, up.URL)
+}
+
 // Open streams a cached entry's body.
 func (m *Mirror) Open(ctx context.Context, e *mirrormodel.Entry) (io.ReadCloser, error) {
 	rc, _, err := m.rt.Blob.Open(ctx, e.BlobHash)
@@ -315,28 +359,44 @@ func (m *Mirror) Open(ctx context.Context, e *mirrormodel.Entry) (io.ReadCloser,
 var errFetchAborted = errors.New("the fetch ended without an answer")
 
 // refresh asks the upstream for path once, however many clients ask at the same time. It answers the entry stored
-// and whether it was fetched (miss) or confirmed (revalidated). A client waiting for another's fetch stops waiting
-// when ctx ends, the entry it gets is shared and never changed.
+// and whether it was fetched (miss) or confirmed (revalidated). The fetch runs on its own, so a client stops waiting
+// when ctx ends while the fetch goes on for the others, the entry it gets is shared and never changed.
 func (m *Mirror) refresh(ctx context.Context, up *mirrormodel.Upstream, policy Policy, path string,
 	cached *mirrormodel.Entry, target Target,
 ) (*mirrormodel.Entry, string, error) {
 	// The URL is in the key: a request after a change of upstream never joins a fetch from the old one.
 	key := up.RepoID + "\x00" + up.Format + "\x00" + up.URL + "\x00" + path
 	m.mu.Lock()
-	if f, ok := m.fetches[key]; ok {
-		m.mu.Unlock()
-		select {
-		case <-f.done:
-			return f.entry, "hit", f.err
-		case <-ctx.Done():
-			return nil, "", ctx.Err()
+	f, joined := m.fetches[key]
+	if !joined {
+		f = &fetch{done: make(chan struct{}), err: errFetchAborted}
+		m.fetches[key] = f
+		// The fetch changes its own copy of the cached entry, the caller may serve the one it read.
+		if cached != nil {
+			own := *cached
+			cached = &own
 		}
-	}
 
-	f := &fetch{done: make(chan struct{}), err: errFetchAborted}
-	m.fetches[key] = f
+		go m.run(key, f, up, policy, path, cached, target)
+	}
 	m.mu.Unlock()
 
+	select {
+	case <-f.done:
+		if joined {
+			return f.entry, "hit", f.err
+		}
+
+		return f.entry, f.result, f.err
+	case <-ctx.Done():
+		return nil, "", ctx.Err()
+	}
+}
+
+// run is one fetch of refresh, bounded by the upstream's time, or the download's for a file kept for good.
+func (m *Mirror) run(key string, f *fetch, up *mirrormodel.Upstream, policy Policy, path string,
+	cached *mirrormodel.Entry, target Target,
+) {
 	defer func() {
 		m.mu.Lock()
 		delete(m.fetches, key)
@@ -344,20 +404,15 @@ func (m *Mirror) refresh(ctx context.Context, up *mirrormodel.Upstream, policy P
 		close(f.done)
 	}()
 
-	// The request outlives the client that started it: the others wait for it.
-	// A file kept for good may be large, a layer of an image, and has the download's time, the rest the upstream's.
 	limit := m.rt.Config.Mirror.UpstreamTimeout
 	if d := m.rt.Config.Mirror.DownloadTimeout; d > 0 && policy.Immutable(path) {
 		limit = d
 	}
 
-	fetchCtx, cancel := context.WithTimeout(context.Background(), limit)
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 
-	entry, result, err := m.get(fetchCtx, up, policy, path, cached, target)
-	f.entry, f.err = entry, err
-
-	return entry, result, err
+	f.entry, f.result, f.err = m.get(ctx, up, policy, path, cached, target)
 }
 
 // get asks the upstream for path, conditionally when a copy is cached, and stores what it answers.

@@ -457,3 +457,74 @@ func TestMirrorFetchOutlivesUpstreamChange(t *testing.T) {
 		t.Errorf("the new upstream was asked %d times", asked.Load())
 	}
 }
+
+// A client holding a stale copy is not held by a slow upstream: it gets the copy after a short wait, and the fetch goes
+// on, so the next client gets the upstream's new answer.
+func TestMirrorServesStaleWhileUpstreamSlow(t *testing.T) {
+	_, st := dbtest.Open(t)
+	rt := testRuntime(st)
+	rt.Config.Mirror.UpstreamTimeout, rt.Config.Mirror.DownloadTimeout, rt.Config.Mirror.AllowPrivate = time.Minute,
+		time.Minute, true
+	store, err := blob.NewFS(t.TempDir())
+	must(t, err)
+	rt.Blob = store
+	srv := server.New(rt)
+	a := projectClient{t: t, srv: srv}
+	p := newProject(t, st, "slowup")
+	tok := member(t, st, a, p, permission.All)
+
+	var body atomic.Value
+	body.Store("FIRST")
+	var held atomic.Bool
+	release := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if held.Load() {
+			<-release
+		}
+
+		_, _ = w.Write([]byte(body.Load().(string)))
+	}))
+	defer upstream.Close()
+
+	code, out := a.call("POST", "/api/v1/repos", tok, p.ID, map[string]any{"name": "gems", "type": "gem",
+		"visibility": "public", "upstream": upstream.URL + "/"})
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, out)
+	}
+
+	path := "/r/" + p.Name + "/gems/versions"
+	if code, got := send(t, srv, "GET", path, nil, nil); code != http.StatusOK || string(got) != "FIRST" {
+		t.Fatalf("first fetch: %d %s", code, got)
+	}
+
+	e, err := st.Mirror.Entry(t.Context(), outRepoID(out), "gem", "versions")
+	must(t, err)
+	e.ExpiresAt = time.Now().Add(-time.Minute)
+	must(t, st.Mirror.PutEntry(t.Context(), e, ""))
+
+	held.Store(true)
+	body.Store("SECOND")
+	start := time.Now()
+	if code, got := send(t, srv, "GET", path, nil, nil); code != http.StatusOK || string(got) != "FIRST" {
+		t.Errorf("stale while the upstream is slow: %d %s", code, got)
+	}
+
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("the client waited %s for a slow upstream", took)
+	}
+
+	close(release)
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		code, got := send(t, srv, "GET", path, nil, nil)
+		if code == http.StatusOK && string(got) == "SECOND" {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("the fetch that went on was not kept: %d %s", code, got)
+		}
+
+		time.Sleep(50 * time.Millisecond)
+	}
+}
