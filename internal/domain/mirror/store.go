@@ -199,11 +199,10 @@ func (s *Store) CachedPaths(ctx context.Context, repoID, format string, paths []
 	return out, nil
 }
 
-// CachePage pages the cached files of a format, of a kind when not empty: packages, or indexes, those named by their
-// digest among them.
-func (s *Store) CachePage(ctx context.Context, repoID, format, q, kind string, limit,
-	offset int,
-) ([]*mirrormodel.Entry, int, error) {
+// CacheKeys reads the path and whether it is immutable of every cached file of a format, of a kind when not empty:
+// packages, or indexes, those named by their digest among them. The caller sorts and pages them, a package's order
+// is its name and version, read from the path by the format.
+func (s *Store) CacheKeys(ctx context.Context, repoID, format, q, kind string) ([]*mirrormodel.Entry, error) {
 	var w database.Where
 	w.And("repo_id = ?", repoID)
 	w.And("format = ?", format)
@@ -219,9 +218,19 @@ func (s *Store) CachePage(ctx context.Context, repoID, format, q, kind string, l
 		w.And("(NOT immutable OR " + cachedIndexPath + ")")
 	}
 
-	return database.Page(ctx, s.Reader(true), `SELECT COUNT(*) FROM upstream_cache`+w.String(),
-		entrySelect+w.String()+` ORDER BY last_access_at DESC, path LIMIT ? OFFSET ?`,
-		w.Args(), limit, offset, scanEntry)
+	return database.List(ctx, s.Reader(true), func(row database.Scanner) (*mirrormodel.Entry, error) {
+		e := &mirrormodel.Entry{}
+
+		return e, row.Scan(&e.Path, &e.Immutable)
+	}, `SELECT path, immutable FROM upstream_cache`+w.String(), w.Args()...)
+}
+
+// CacheEntries reads the cached files of a format at paths, in no order.
+func (s *Store) CacheEntries(ctx context.Context, repoID, format string, paths []string) ([]*mirrormodel.Entry,
+	error,
+) {
+	return database.List(ctx, s.Reader(true), scanEntry, entrySelect+`
+		WHERE repo_id = ? AND format = ? AND status = 200 AND path = ANY(?)`, repoID, format, nonNil(paths))
 }
 
 // DropEntries drops what was fetched for paths and under prefixes.

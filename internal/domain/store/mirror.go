@@ -33,10 +33,12 @@ type MirrorStore interface {
 	// CachedPaths answers which of paths the mirror keeps.
 	CachedPaths(ctx context.Context, repoID, format string, paths []string) (map[string]bool, error)
 
-	// CachePage pages the files of a format cached, their path holding q when it is not empty, of kind packages or
-	// indexes when it is not empty, most recently used first.
-	CachePage(ctx context.Context, repoID, format, q, kind string, limit, offset int) ([]*mirrormodel.Entry,
-		int, error)
+	// CacheKeys reads the path and immutable flag of every file of a format cached, their path holding q when it is
+	// not empty, of kind packages or indexes when it is not empty.
+	CacheKeys(ctx context.Context, repoID, format, q, kind string) ([]*mirrormodel.Entry, error)
+
+	// CacheEntries reads the files of a format cached at paths.
+	CacheEntries(ctx context.Context, repoID, format string, paths []string) ([]*mirrormodel.Entry, error)
 
 	// DropEntries drops what was fetched for paths and under prefixes, a prefix ending in a slash. It answers how
 	// many it dropped, the next request for one fetches it again.

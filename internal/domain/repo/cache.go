@@ -2,6 +2,7 @@ package repo
 
 import (
 	"cmp"
+	"slices"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/core/paging"
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	"github.com/yousysadmin/pkgyard/internal/domain/mirror"
+	mirrormodel "github.com/yousysadmin/pkgyard/internal/models/mirror"
 	repomodel "github.com/yousysadmin/pkgyard/internal/models/repo"
 	"github.com/yousysadmin/pkgyard/internal/pkgformat/formats"
 )
@@ -37,7 +39,8 @@ type CacheResponse struct {
 	Total int          `json:"total"`
 }
 
-// Cache pages what a mirror keeps, ?q= in the path, ?kind= packages or indexes, ?limit= and ?offset=.
+// Cache pages what a mirror keeps, packages by name and the newest version first, then the rest by path, ?q= in the
+// path, ?kind= packages or indexes, ?limit= and ?offset=.
 func (h *Handler) Cache(c fiber.Ctx) error {
 	r, format, err := h.mirrorFormat(c)
 	if err != nil {
@@ -49,13 +52,25 @@ func (h *Handler) Cache(c fiber.Ctx) error {
 		return response.BadRequest(c, "kind must be packages or indexes")
 	}
 
-	pg := paging.Within(c, 500)
-	limit, offset := pg.Limit, pg.Offset
-	entries, total, err := h.Runtime.Store.Mirror.CachePage(c.Context(), r.ID, format, c.Query("q"), kind, limit,
-		offset)
+	keys, err := h.Runtime.Store.Mirror.CacheKeys(c.Context(), r.ID, format, c.Query("q"), kind)
 	if err != nil {
 		return response.Internal(c, err)
 	}
+
+	paths := cacheOrder(format, keys)
+	pg := paging.Within(c, 500)
+	page := paths[min(pg.Offset, len(paths)):min(pg.Offset+pg.Limit, len(paths))]
+	entries, err := h.Runtime.Store.Mirror.CacheEntries(c.Context(), r.ID, format, page)
+	if err != nil {
+		return response.Internal(c, err)
+	}
+
+	at := make(map[string]int, len(page))
+	for i, p := range page {
+		at[p] = i
+	}
+
+	slices.SortFunc(entries, func(a, b *mirrormodel.Entry) int { return cmp.Compare(at[a.Path], at[b.Path]) })
 
 	var byHash []string
 	for _, e := range entries {
@@ -65,7 +80,7 @@ func (h *Handler) Cache(c fiber.Ctx) error {
 	}
 
 	names := mirror.ByHashNames(c.Context(), h.Runtime, r.ID, byHash)
-	out := CacheResponse{Files: make([]CachedFile, 0, len(entries)), Total: total}
+	out := CacheResponse{Files: make([]CachedFile, 0, len(entries)), Total: len(paths)}
 	for _, e := range entries {
 		f := CachedFile{Path: e.Path, Index: names[e.Path], Size: e.Size, Kind: mirror.KindOf(format, e.Path,
 			e.Immutable), Immutable: e.Immutable, Pinned: e.Pinned, FetchedAt: e.FetchedAt, LastUsedAt: e.LastAccessAt}
@@ -77,6 +92,49 @@ func (h *Handler) Cache(c fiber.Ctx) error {
 	}
 
 	return response.Success(c, out)
+}
+
+// cacheOrder sorts the cached paths: packages first, by name and the newest version first, then the rest by path.
+func cacheOrder(format string, keys []*mirrormodel.Entry) []string {
+	compare := strings.Compare
+	if f, ok := formats.Get(format); ok {
+		compare = f.CompareVersions
+	}
+
+	type key struct {
+		path, name, version string
+		pkg                 bool
+	}
+
+	list := make([]key, 0, len(keys))
+	for _, e := range keys {
+		k := key{path: e.Path}
+		if mirror.KindOf(format, e.Path, e.Immutable) == mirror.KindPackage {
+			k.name, k.version, k.pkg = mirror.PackageOf(format, e.Path)
+		}
+
+		list = append(list, k)
+	}
+
+	slices.SortFunc(list, func(a, b key) int {
+		if a.pkg != b.pkg {
+			if a.pkg {
+				return -1
+			}
+
+			return 1
+		}
+
+		return cmp.Or(strings.Compare(a.name, b.name), compare(b.version, a.version), strings.Compare(a.path,
+			b.path))
+	})
+
+	out := make([]string, len(list))
+	for i, k := range list {
+		out[i] = k.path
+	}
+
+	return out
 }
 
 // DropCachedFile drops one file a mirror keeps, ?path=, fetched again when next asked for.

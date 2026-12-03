@@ -431,7 +431,7 @@ const SIGN_HINT: Record<SignPackages, string> = {
               <textarea
                 id="rs-up-key"
                 v-model="form.upstreamKey"
-                class="form-input code-font"
+                class="form-textarea code-font"
                 rows="3"
                 spellcheck="false"
                 :placeholder="

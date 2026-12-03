@@ -150,8 +150,8 @@ function stop() {
           <textarea
             id="rf-targets"
             v-model="targets"
-            class="form-input code-font"
-            rows="4"
+            class="form-textarea code-font"
+            :rows="Math.max(4, targets.split('\n').length)"
             spellcheck="false"
             :placeholder="EXAMPLES[format]"
             :disabled="!canWrite"
