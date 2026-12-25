@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
@@ -218,8 +217,9 @@ func (h *Handler) loadRole(c fiber.Ctx, rc *domain.RequestContext) (*projectmode
 	})
 }
 
-// UpdateRole changes a role. Changing what a role grants is held to the same bound as writing it:
-// the caller covers the new list and the old one, or a narrower member could strip a wider role.
+// UpdateRole changes a role. It is held to the same bound as writing one: the caller covers the new permissions and
+// those the role has, or a narrower member could strip a wider role. Its name counts too, members are given roles by
+// it: a wide role renamed to what a narrow one was called would be handed out in its place.
 func (h *Handler) UpdateRole(c fiber.Ctx) error {
 	rc, resp := current(c)
 	if resp != nil {
@@ -231,13 +231,17 @@ func (h *Handler) UpdateRole(c fiber.Ctx) error {
 		return resp
 	}
 
+	if !rc.Permissions.Covers(r.Permissions) {
+		return response.Forbidden(c, "the role grants what you do not hold yourself")
+	}
+
 	in, ok, resp := validation.Bind[roleUpdate](c)
 	if !ok {
 		return resp
 	}
 
 	if in.Permissions != nil {
-		if resp := checkPermissions(c, rc, slices.Concat(*in.Permissions, r.Permissions)); resp != nil {
+		if resp := checkPermissions(c, rc, *in.Permissions); resp != nil {
 			return resp
 		}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"testing"
 	"time"
 
@@ -11,8 +12,10 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/database/dbtest"
 	"github.com/yousysadmin/pkgyard/internal/domain/project"
 	"github.com/yousysadmin/pkgyard/internal/domain/user"
+	"github.com/yousysadmin/pkgyard/internal/models/permission"
 	projectmodel "github.com/yousysadmin/pkgyard/internal/models/project"
 	usermodel "github.com/yousysadmin/pkgyard/internal/models/user"
+	"github.com/yousysadmin/pkgyard/internal/server"
 )
 
 // Of two owners leaving a project at the same moment one stays, however each leaves: demoted, removed or deleted.
@@ -97,4 +100,37 @@ func waitBlocked(t *testing.T, db *sql.DB, done chan error) {
 	}
 
 	t.Fatal("nothing waits for the lock")
+}
+
+// A role is changed, its name included, only by one who holds all it grants: a wide role renamed to what a narrow
+// one was called would be handed out in its place.
+func TestWiderRoleIsNotRenamed(t *testing.T) {
+	_, st := dbtest.Open(t)
+	a := projectClient{t: t, srv: server.New(testRuntime(st))}
+	p := newProject(t, st, "rename")
+	full, narrow := member(t, st, a, p, permission.All), member(t, st, a, p, "members:read", "members:write")
+	role := func(name string, perms ...string) string {
+		t.Helper()
+		code, out := a.call("POST", "/api/v1/project/roles", full, p.ID, map[string]any{"name": name, "permissions": perms})
+		if code != http.StatusCreated {
+			t.Fatalf("create %s: %d %v", name, code, out)
+		}
+
+		return out["role"].(map[string]any)["id"].(string)
+	}
+
+	wide, own := role("Wide", permission.All), role("Greeters", "members:read")
+	for _, body := range []map[string]any{{"name": "Readers"}, {"description": "reads"}, {"permissions": []string{"members:read"}}} {
+		if code, out := a.call("PATCH", "/api/v1/project/roles/"+wide, narrow, p.ID, body); code != http.StatusForbidden {
+			t.Errorf("%v on a wider role: %d %v", body, code, out)
+		}
+	}
+
+	if code, out := a.call("PATCH", "/api/v1/project/roles/"+own, narrow, p.ID, map[string]any{"name": "Hosts"}); code != http.StatusOK {
+		t.Errorf("a role the caller covers renamed: %d %v", code, out)
+	}
+
+	if code, out := a.call("PATCH", "/api/v1/project/roles/"+wide, full, p.ID, map[string]any{"name": "Everything"}); code != http.StatusOK {
+		t.Errorf("the wide role renamed by one who covers it: %d %v", code, out)
+	}
 }
