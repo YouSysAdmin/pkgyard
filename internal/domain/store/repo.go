@@ -11,8 +11,15 @@ import (
 
 // RepoStore persists repositories. A list and a read carry the package count and size.
 type RepoStore interface {
-	// List returns the repositories of a project by name, every project's for an empty one.
+	// List returns the repositories of a project by name with their statistics, every project's for an empty one.
 	List(ctx context.Context, projectID string) ([]*repomodel.Repo, error)
+
+	// Stats reads a repository's statistics into it: Formats, PackageCount and Size, which Get, Find and ByPath leave
+	// out, as they cost more the more it holds.
+	Stats(ctx context.Context, r *repomodel.Repo) error
+
+	// CountByType is how many repositories there are of each type.
+	CountByType(ctx context.Context) (map[string]float64, error)
 	Get(ctx context.Context, id string) (*repomodel.Repo, error)
 
 	// Find looks a repository up by id or name in a project, (nil, nil) for none.

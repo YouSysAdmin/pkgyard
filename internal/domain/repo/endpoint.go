@@ -82,6 +82,10 @@ func (h *Handler) answer(c fiber.Ctx, r *repomodel.Repo) error {
 
 // answerWith is answer through write, response.Created for a new repository.
 func (h *Handler) answerWith(c fiber.Ctx, r *repomodel.Repo, write func(fiber.Ctx, any) error) error {
+	if err := h.Runtime.Store.Repo.Stats(c.Context(), r); err != nil {
+		return response.Internal(c, err)
+	}
+
 	dists, err := h.Runtime.Store.Package.Dists(c.Context(), r.ID)
 	if err != nil {
 		return response.Internal(c, err)
@@ -402,14 +406,17 @@ func (h *Handler) Update(c fiber.Ctx) error {
 
 		// A gem source or an OCI repository is a mirror or holds what is pushed, that would be hidden behind an
 		// upstream. A mirror's count is what it cached, its upstream changed freely.
-		if (r.Type == repomodel.Gem || r.Type == repomodel.OCI) && in.Upstream != nil && *in.Upstream != "" &&
-			r.PackageCount > 0 {
+		if (r.Type == repomodel.Gem || r.Type == repomodel.OCI) && in.Upstream != nil && *in.Upstream != "" {
+			if err := h.Runtime.Store.Repo.Stats(c.Context(), r); err != nil {
+				return response.Internal(c, err)
+			}
+
 			up, err := h.Runtime.Store.Mirror.Upstream(c.Context(), r.ID, string(r.Type))
 			if err != nil {
 				return response.Internal(c, err)
 			}
 
-			if up == nil {
+			if up == nil && r.PackageCount > 0 {
 				return response.BadRequest(c,
 					"the repository holds what was pushed to it, a mirror is a repository of its own")
 			}
@@ -471,6 +478,10 @@ func (h *Handler) Update(c fiber.Ctx) error {
 		key, err := h.keyIn(c, r.ProjectID, *in.SigningKey)
 		if err != nil {
 			return err
+		}
+
+		if err := h.Runtime.Store.Repo.Stats(c.Context(), r); err != nil {
+			return response.Internal(c, err)
 		}
 
 		// apk signs its index with the key's RSA half, a repository holding apk packages keeps an RSA key.

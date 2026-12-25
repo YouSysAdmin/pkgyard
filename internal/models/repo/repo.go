@@ -38,8 +38,8 @@ const (
 	SignAll      SignPackages = "all"
 )
 
-// Repo is a repository in a project, holding packages of any format. Formats, PackageCount and Size are read with the
-// row, counting what a mirror keeps of its upstream too: the packages it has cached, every file's size.
+// Repo is a repository in a project, holding packages of any format. Formats, PackageCount and Size are its
+// statistics, read apart from the row and zero until they are, counting what a mirror keeps of its upstream too: the packages it has cached, every file's size.
 type Repo struct {
 	ID           string     `json:"id"`
 	ProjectID    string     `json:"project_id"`

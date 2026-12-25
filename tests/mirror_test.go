@@ -369,6 +369,7 @@ func TestMirrorPackageCount(t *testing.T) {
 
 	r, err := st.Repo.Get(t.Context(), id)
 	must(t, err)
+	must(t, st.Repo.Stats(t.Context(), r))
 	if want := 2 + len(packages); r.PackageCount != want {
 		t.Errorf("package count %d, want %d", r.PackageCount, want)
 	}

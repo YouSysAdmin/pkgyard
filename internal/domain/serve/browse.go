@@ -79,7 +79,7 @@ type browsePage struct {
 
 // browse answers a directory of a repository with a listing of what is under it, a 404 when nothing is.
 func (h *Handler) browse(c fiber.Ctx, r *repomodel.Repo, dir string) error {
-	all, err := h.servedFiles(c, r)
+	all, held, err := h.servedFiles(c, r)
 	if err != nil {
 		return response.Internal(c, err)
 	}
@@ -89,7 +89,7 @@ func (h *Handler) browse(c fiber.Ctx, r *repomodel.Repo, dir string) error {
 		return response.NotFound(c, "not found")
 	}
 
-	page := browsePage{Project: r.Project, Repo: r.Name, Formats: r.Formats, Visibility: string(r.Visibility),
+	page := browsePage{Project: r.Project, Repo: r.Name, Formats: held, Visibility: string(r.Visibility),
 		Path: dir, Crumbs: crumbs(r.Name, dir), Entries: entries}
 	if dir != "" {
 		page.Parent = "../"
@@ -118,7 +118,7 @@ func (h *Handler) browse(c fiber.Ctx, r *repomodel.Repo, dir string) error {
 
 // isDir reports whether some file of the repository is under dir.
 func (h *Handler) isDir(c fiber.Ctx, r *repomodel.Repo, dir string) (bool, error) {
-	all, err := h.servedFiles(c, r)
+	all, _, err := h.servedFiles(c, r)
 	if err != nil {
 		return false, err
 	}
@@ -129,19 +129,20 @@ func (h *Handler) isDir(c fiber.Ctx, r *repomodel.Repo, dir string) (bool, error
 }
 
 // servedFiles is every file the repository answers by its own path: the keys, the packages with their detached
-// signatures and the published indexes, under their format's directory.
-func (h *Handler) servedFiles(c fiber.Ctx, r *repomodel.Repo) ([]served, error) {
+// signatures and the published indexes, under their format's directory. With them the formats of its packages, sorted.
+func (h *Handler) servedFiles(c fiber.Ctx, r *repomodel.Repo) ([]served, []string, error) {
 	out := []served{{path: KeyArmored, size: -1}, {path: KeyBinary, size: -1}}
-	if slices.Contains(r.Formats, "apk") {
-		out = append(out, served{path: KeyRSA, size: -1}, served{path: pgp.RSAKeyName(r.SigningKeyFingerprint), size: -1})
-	}
-
 	pkgs, err := h.Runtime.Store.Package.Files(c.Context(), r.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
+	held := []string{}
 	for _, p := range pkgs {
+		if !slices.Contains(held, p.Format) {
+			held = append(held, p.Format)
+		}
+
 		full := p.Format + "/" + p.Path
 		out = append(out, served{path: full, size: p.Size, modified: p.CreatedAt})
 		if p.DetachedSig {
@@ -149,16 +150,21 @@ func (h *Handler) servedFiles(c fiber.Ctx, r *repomodel.Repo) ([]served, error) 
 		}
 	}
 
+	slices.Sort(held)
+	if slices.Contains(held, "apk") {
+		out = append(out, served{path: KeyRSA, size: -1}, served{path: pgp.RSAKeyName(r.SigningKeyFingerprint), size: -1})
+	}
+
 	idx, err := h.Runtime.Store.Publish.Files(c.Context(), r.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	for _, f := range idx {
 		out = append(out, served{path: f.Format + "/" + f.Path, size: f.Size, modified: f.PublishedAt})
 	}
 
-	return out, nil
+	return out, held, nil
 }
 
 // listDir is what is right under dir, directories first, each by name. ok is false when nothing is under it.

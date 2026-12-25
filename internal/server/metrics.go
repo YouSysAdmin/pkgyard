@@ -38,12 +38,7 @@ func metricsHandler(rt *env.Runtime, token string) fiber.Handler {
 // backlog. A failed read leaves its gauge out rather than the scrape.
 func storeGauges(ctx context.Context, rt *env.Runtime) []metrics.Gauge {
 	var out []metrics.Gauge
-	if repos, err := rt.Store.Repo.List(ctx, ""); err == nil {
-		count := map[string]float64{}
-		for _, r := range repos {
-			count[string(r.Type)]++
-		}
-
+	if count, err := rt.Store.Repo.CountByType(ctx); err == nil {
 		out = append(out, metrics.Gauge{Name: "pkgyard_repositories", Help: "Repositories, by type.", Label: "type",
 			Values: count})
 	}

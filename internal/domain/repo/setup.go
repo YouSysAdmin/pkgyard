@@ -68,6 +68,10 @@ func (h *Handler) Setup(c fiber.Ctx) error {
 		return h.osMirrorSetup(c, r, up)
 	}
 
+	if err := h.Runtime.Store.Repo.Stats(c.Context(), r); err != nil {
+		return response.Internal(c, err)
+	}
+
 	format := c.Query("format")
 	switch {
 	case format != "":
