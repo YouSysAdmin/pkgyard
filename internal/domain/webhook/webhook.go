@@ -354,12 +354,8 @@ func (d *Dispatcher) Again(ctx context.Context, old *webhookmodel.Delivery) (*we
 
 func isWebhookEvent(t string) bool { return slices.Contains(webhookmodel.Events, t) }
 
-// errorText is a failed try's error as stored: valid UTF-8 without NUL, which Postgres text refuses, and bounded.
-func errorText(err error) string {
-	s := strings.ReplaceAll(strings.ToValidUTF8(err.Error(), "\uFFFD"), "\x00", "")
-
-	return text.Cut(s, 500)
-}
+// errorText is a failed try's error as stored, bounded.
+func errorText(err error) string { return text.Cut(text.Storable(err.Error()), 500) }
 
 // ErrPrivate is a connection refused because the address is not public and webhooks.allow_private is off.
 var ErrPrivate = safehttp.ErrPrivate

@@ -31,6 +31,11 @@ func Cut(s string, n int) string {
 	return s[:n]
 }
 
+// Storable is s as a Postgres text column takes it: valid UTF-8 without NUL, which it refuses.
+func Storable(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "")
+}
+
 // CutMark is Cut with mark added when something was cut, mark not counted in n.
 func CutMark(s string, n int, mark string) string {
 	if len(s) <= n {

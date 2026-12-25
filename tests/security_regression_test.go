@@ -336,3 +336,29 @@ func TestUpstreamFailureHidesAddress(t *testing.T) {
 		}
 	}
 }
+
+// A NUL in a body, which Postgres text refuses, does not keep the action it came with out of the audit trail.
+func TestAuditKeepsRequestWithNUL(t *testing.T) {
+	db, st := dbtest.Open(t)
+	rt := testRuntime(st)
+	store, err := blob.NewFS(t.TempDir())
+	must(t, err)
+	rt.Blob = store
+	srv := server.New(rt)
+	a := projectClient{t: t, srv: srv}
+	p := newProject(t, st, "nul")
+	tok := member(t, st, a, p, permission.All)
+	if code, out := a.call("POST", "/api/v1/repos", tok, p.ID, map[string]any{"name": "gone"}); code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, out)
+	}
+
+	if code, out := a.call("DELETE", "/api/v1/repos/gone", tok, p.ID, map[string]any{"x": "a\x00b"}); code != http.StatusNoContent {
+		t.Fatalf("delete: %d %v", code, out)
+	}
+
+	var n int
+	must(t, db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE method = 'DELETE' AND outcome = 'ok'`).Scan(&n))
+	if n != 1 {
+		t.Errorf("the delete has %d audit entries, want 1", n)
+	}
+}

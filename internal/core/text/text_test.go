@@ -37,3 +37,11 @@ func TestCut(t *testing.T) {
 		t.Error("Prefix")
 	}
 }
+
+func TestStorable(t *testing.T) {
+	for in, want := range map[string]string{"привіт": "привіт", "a\x00b": "ab", "a\xffb": "a\uFFFDb"} {
+		if got := Storable(in); got != want {
+			t.Errorf("Storable(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

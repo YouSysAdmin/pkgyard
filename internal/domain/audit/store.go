@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/yousysadmin/pkgyard/internal/core/text"
 	"github.com/yousysadmin/pkgyard/internal/database"
 	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	auditmodel "github.com/yousysadmin/pkgyard/internal/models/audit"
@@ -35,7 +36,8 @@ func scanEntry(row database.Scanner) (*auditmodel.Entry, error) {
 	return e, nil
 }
 
-// Put appends an entry.
+// Put appends an entry. Its texts repeat what the request sent, so each is made storable: a NUL in a body would
+// otherwise fail the insert and leave the action out of the trail.
 func (s *Store) Put(ctx context.Context, e *auditmodel.Entry) error {
 	if e.At.IsZero() {
 		e.At = time.Now().UTC()
@@ -49,8 +51,9 @@ func (s *Store) Put(ctx context.Context, e *auditmodel.Entry) error {
 		INSERT INTO audit_log (id, at, user_id, user_email, summary, outcome, error, action, method, path, target,
 			status, remote_addr, detail, project_id, project)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.ID, e.At, database.NullStr(e.UserID), e.UserEmail, e.Summary, e.Outcome, e.Error, e.Action, e.Method,
-		e.Path, e.Target, e.Status, e.RemoteAddr, database.MustJSON(e.Detail), database.NullStr(e.ProjectID), e.Project)
+		e.ID, e.At, database.NullStr(e.UserID), text.Storable(e.UserEmail), text.Storable(e.Summary), e.Outcome,
+		text.Storable(e.Error), text.Storable(e.Action), e.Method, text.Storable(e.Path), text.Storable(e.Target),
+		e.Status, e.RemoteAddr, database.MustJSON(e.Detail), database.NullStr(e.ProjectID), text.Storable(e.Project))
 
 	return err
 }
