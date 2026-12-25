@@ -86,23 +86,36 @@ func (s *Store) List(ctx context.Context) ([]*usermodel.User, error) {
 
 // Delete removes an account and, through the cascade, its sessions.
 func (s *Store) Delete(ctx context.Context, id string) error {
-	// Memberships go with the account, so a project's last owner is refused in the same statement.
-	res, err := s.Exec(ctx, `
-		DELETE FROM users
-		WHERE id = ? AND NOT EXISTS (
+	var n int64
+	err := s.InTx(ctx, func(tx *database.Tx) error {
+		// The account's projects are locked as a change of their owners locks them, in one order for everyone, so an
+		// owner stepping down at this moment is waited for.
+		_, err := tx.Exec(ctx, `
 			SELECT 1
-			FROM project_members m
-			WHERE m.user_id = users.id
-				AND m.owner
-				AND NOT EXISTS (
-					SELECT 1
-					FROM project_members o
-					WHERE o.project_id = m.project_id AND o.owner AND o.user_id <> m.user_id))`, id)
-	if err != nil {
-		return err
-	}
+			FROM projects
+			WHERE id IN (SELECT project_id FROM project_members WHERE user_id = ?)
+			ORDER BY id
+			FOR NO KEY UPDATE`, id)
+		if err != nil {
+			return err
+		}
 
-	if n, err := res.RowsAffected(); err != nil || n > 0 {
+		// Memberships go with the account, so a project's last owner is refused.
+		n, err = database.Affected(tx.Exec(ctx, `
+			DELETE FROM users
+			WHERE id = ? AND NOT EXISTS (
+				SELECT 1
+				FROM project_members m
+				WHERE m.user_id = users.id
+					AND m.owner
+					AND NOT EXISTS (
+						SELECT 1
+						FROM project_members o
+						WHERE o.project_id = m.project_id AND o.owner AND o.user_id <> m.user_id))`, id))
+
+		return err
+	})
+	if err != nil || n > 0 {
 		return err
 	}
 

@@ -216,38 +216,47 @@ func (s *Store) Member(ctx context.Context, projectID, userID string) (*projectm
 		projectID, userID), scanMember)
 }
 
-// PutMember adds or changes a membership. Taking ownership away from the last owner is refused in the same statement,
-// so two owners stepping down together cannot both succeed.
+// lockOwners holds a project's owners as they are until tx ends. Two owners stepping down together each change a row
+// of their own and would each still see the other as an owner, so whoever takes an owner away locks the project first.
+func lockOwners(ctx context.Context, tx *database.Tx, projectID string) error {
+	_, err := tx.Exec(ctx, `SELECT 1 FROM projects WHERE id = ? FOR NO KEY UPDATE`, projectID)
+
+	return err
+}
+
+// PutMember adds or changes a membership. Taking ownership away from the last owner is refused.
 func (s *Store) PutMember(ctx context.Context, m *projectmodel.Member) error {
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = time.Now().UTC()
 	}
 
-	res, err := s.Exec(ctx, `
-		INSERT INTO project_members (project_id, user_id, role_id, owner, created_at)
-		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (project_id, user_id) DO UPDATE SET
-			role_id = excluded.role_id,
-			owner = excluded.owner
-		WHERE excluded.owner
-			OR NOT project_members.owner
-			OR EXISTS (
-				SELECT 1
-				FROM project_members o
-				WHERE o.project_id = excluded.project_id
-					AND o.owner
-					AND o.user_id <> excluded.user_id
-			)`,
-		m.ProjectID, m.UserID, database.NullStr(m.RoleID), m.Owner, m.CreatedAt)
-	if err != nil {
+	return s.InTx(ctx, func(tx *database.Tx) error {
+		if err := lockOwners(ctx, tx, m.ProjectID); err != nil {
+			return err
+		}
+
+		n, err := database.Affected(tx.Exec(ctx, `
+			INSERT INTO project_members (project_id, user_id, role_id, owner, created_at)
+			VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT (project_id, user_id) DO UPDATE SET
+				role_id = excluded.role_id,
+				owner = excluded.owner
+			WHERE excluded.owner
+				OR NOT project_members.owner
+				OR EXISTS (
+					SELECT 1
+					FROM project_members o
+					WHERE o.project_id = excluded.project_id
+						AND o.owner
+						AND o.user_id <> excluded.user_id
+				)`,
+			m.ProjectID, m.UserID, database.NullStr(m.RoleID), m.Owner, m.CreatedAt))
+		if err == nil && n == 0 {
+			return ErrLastOwner
+		}
+
 		return err
-	}
-
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return ErrLastOwner
-	}
-
-	return nil
+	})
 }
 
 // DeleteMember removes a membership, never the last owner's.
@@ -257,22 +266,26 @@ func (s *Store) DeleteMember(ctx context.Context, projectID, userID string) (boo
 		return false, err
 	}
 
-	res, err := s.Exec(ctx, `
-		DELETE FROM project_members
-		WHERE project_id = ?
-			AND user_id = ?
-			AND (NOT owner OR EXISTS (
-				SELECT 1 FROM project_members o WHERE o.project_id = ? AND o.owner AND o.user_id <> ?))`,
-		projectID, userID, projectID, userID)
-	if err != nil {
-		return false, err
-	}
+	err = s.InTx(ctx, func(tx *database.Tx) error {
+		if err := lockOwners(ctx, tx, projectID); err != nil {
+			return err
+		}
 
-	if n, err := res.RowsAffected(); err == nil && n == 0 {
-		return false, ErrLastOwner
-	}
+		n, err := database.Affected(tx.Exec(ctx, `
+			DELETE FROM project_members
+			WHERE project_id = ?
+				AND user_id = ?
+				AND (NOT owner OR EXISTS (
+					SELECT 1 FROM project_members o WHERE o.project_id = ? AND o.owner AND o.user_id <> ?))`,
+			projectID, userID, projectID, userID))
+		if err == nil && n == 0 {
+			return ErrLastOwner
+		}
 
-	return true, nil
+		return err
+	})
+
+	return err == nil, err
 }
 
 // Access is what userID may do in each project it belongs to: the owner bit, or the role's permissions.

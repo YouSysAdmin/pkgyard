@@ -1,0 +1,100 @@
+package tests
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/yousysadmin/pkgyard/internal/core/ids"
+	"github.com/yousysadmin/pkgyard/internal/database/dbtest"
+	"github.com/yousysadmin/pkgyard/internal/domain/project"
+	"github.com/yousysadmin/pkgyard/internal/domain/user"
+	projectmodel "github.com/yousysadmin/pkgyard/internal/models/project"
+	usermodel "github.com/yousysadmin/pkgyard/internal/models/user"
+)
+
+// Of two owners leaving a project at the same moment one stays, however each leaves: demoted, removed or deleted.
+func TestLastOwnerAtOnce(t *testing.T) {
+	db, st := dbtest.Open(t)
+	owner := func(p *projectmodel.Project) string {
+		u := &usermodel.User{ID: ids.New(), Email: "o-" + ids.New()[28:] + "@example.com", Role: usermodel.RoleMember}
+		must(t, st.User.Put(t.Context(), u))
+		must(t, st.Project.PutMember(t.Context(), &projectmodel.Member{ProjectID: p.ID, UserID: u.ID, Owner: true}))
+
+		return u.ID
+	}
+
+	for name, tc := range map[string]struct {
+		leave func(ctx context.Context, p *projectmodel.Project, userID, roleID string) error
+		want  error
+	}{
+		"demoted": {func(ctx context.Context, p *projectmodel.Project, userID, roleID string) error {
+			return st.Project.PutMember(ctx, &projectmodel.Member{ProjectID: p.ID, UserID: userID, RoleID: roleID})
+		}, project.ErrLastOwner},
+		"removed": {func(ctx context.Context, p *projectmodel.Project, userID, _ string) error {
+			_, err := st.Project.DeleteMember(ctx, p.ID, userID)
+
+			return err
+		}, project.ErrLastOwner},
+		"deleted": {func(ctx context.Context, _ *projectmodel.Project, userID, _ string) error {
+			return st.User.Delete(ctx, userID)
+		}, user.ErrSoleOwner},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newProject(t, st, "owners")
+			role := &projectmodel.Role{ID: ids.New(), ProjectID: p.ID, Name: "Readers", Permissions: []string{"repos:read"}}
+			must(t, st.Project.PutRole(t.Context(), role))
+			first, second := owner(p), owner(p)
+
+			// The first owner is on the way out, as far as a change of owners goes before it commits.
+			tx, err := db.BeginTx(t.Context(), nil)
+			must(t, err)
+			defer func() { _ = tx.Rollback() }()
+
+			_, err = tx.Exec(`SELECT 1 FROM projects WHERE id = $1 FOR NO KEY UPDATE`, p.ID)
+			must(t, err)
+			_, err = tx.Exec(`UPDATE project_members SET owner = false, role_id = $1 WHERE project_id = $2 AND user_id = $3`,
+				role.ID, p.ID, first)
+			must(t, err)
+
+			done := make(chan error, 1)
+			go func() { done <- tc.leave(t.Context(), p, second, role.ID) }()
+
+			waitBlocked(t, db, done)
+			must(t, tx.Commit())
+			select {
+			case err := <-done:
+				if !errors.Is(err, tc.want) {
+					t.Errorf("the second owner left with %v, want %v", err, tc.want)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the second owner still waits")
+			}
+
+			var owners int
+			must(t, db.QueryRow(`SELECT COUNT(*) FROM project_members WHERE project_id = $1 AND owner`, p.ID).Scan(&owners))
+			if owners != 1 {
+				t.Errorf("the project has %d owners", owners)
+			}
+		})
+	}
+}
+
+// waitBlocked returns once a query of the database waits for a lock, or what done is of has ended without one.
+func waitBlocked(t *testing.T, db *sql.DB, done chan error) {
+	t.Helper()
+	for range 500 {
+		var n int
+		must(t, db.QueryRow(`SELECT COUNT(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event <> 'advisory'`).Scan(&n))
+		if n > 0 || len(done) > 0 {
+			return
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	t.Fatal("nothing waits for the lock")
+}
