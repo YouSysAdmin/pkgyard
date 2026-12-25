@@ -170,10 +170,21 @@ func (k *Key) PrivateArmored() (string, error) {
 	return b.String() + "\n", nil
 }
 
-// ClearSign wraps data in a clear signature, as an apt InRelease is.
+// ClearSign wraps data in a clear signature, as an apt InRelease is. It is made with the key a detached one is, a
+// signing subkey when there is one: a primary that only certifies makes signatures gpg refuses.
 func (k *Key) ClearSign(data []byte) ([]byte, error) {
+	cfg := config()
+	signer, ok := k.entity.SigningKey(cfg.Now())
+	if !ok || signer.PrivateKey == nil {
+		return nil, errors.New("the key has no valid secret key to sign with")
+	}
+
+	if signer.PrivateKey.Encrypted {
+		return nil, ErrProtected
+	}
+
 	var b bytes.Buffer
-	w, err := clearsign.Encode(&b, k.entity.PrivateKey, config())
+	w, err := clearsign.Encode(&b, signer.PrivateKey, cfg)
 	if err != nil {
 		return nil, err
 	}
