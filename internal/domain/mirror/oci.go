@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -115,16 +116,130 @@ func (*ociPolicy) Request(path string) (string, map[string]string) {
 		return "v2/" + image + "/blobs/" + ref, nil
 	}
 
-	return "v2/" + image + "/tags/list", map[string]string{"Accept": "application/json"}
+	return "v2/" + image + "/tags/list?n=" + tagPage, map[string]string{"Accept": "application/json"}
 }
 
 // maxRedirects bounds the redirects a file is followed through, to https or to a CDN.
 const maxRedirects = 5
 
-// Fetch sends a request the way a registry wants it: with the token its realm gives for the image, asked for when
+const (
+	// tagPage is how many tags a page is asked for with, the most registries give. Many give fewer.
+	tagPage = "1000"
+
+	// maxTagPages and maxTagBytes bound a tag list read page by page, one past them is refused rather than cut.
+	maxTagPages = 1000
+	maxTagBytes = 16 << 20
+)
+
+// nextLink is the address of the next page in a Link header.
+var nextLink = regexp.MustCompile(`<([^>]*)>\s*;[^,]*\brel="?next\b`)
+
+// Fetch sends a request as send does, a tag list read to its last page.
+func (p *ociPolicy) Fetch(ctx context.Context, client *http.Client, up *mirrormodel.Upstream, req *http.Request,
+	password string,
+) (*http.Response, error) {
+	if !strings.HasSuffix(req.URL.Path, "/tags/list") {
+		return p.send(ctx, client, up, req, password)
+	}
+
+	return p.allTags(ctx, client, up, req, password)
+}
+
+// allTags reads a tag list and the pages its Link headers name, and answers them as one list. A registry pages it
+// whether asked to or not, ghcr.io and quay.io a hundred tags at a time, so the first page alone would
+// pass for all of it. No validator is sent or kept: an ETag is of one page.
+func (p *ociPolicy) allTags(ctx context.Context, client *http.Client, up *mirrormodel.Upstream, req *http.Request,
+	password string,
+) (*http.Response, error) {
+	first := req.URL
+	tags, left := []string{}, int64(maxTagBytes)
+	for range maxTagPages {
+		req.Header.Del("If-None-Match")
+		req.Header.Del("If-Modified-Since")
+		resp, err := p.send(ctx, client, up, req, password)
+		if err != nil {
+			return nil, err
+		}
+
+		// A registry that refuses the page size is asked for pages of its own.
+		if resp.StatusCode == http.StatusBadRequest && req.URL == first && first.RawQuery != "" {
+			_ = resp.Body.Close()
+			req = req.Clone(ctx)
+			req.URL.RawQuery = ""
+			first = req.URL
+
+			continue
+		}
+
+		if resp.StatusCode != http.StatusOK {
+			// The first page's status is the list's, a later one's would tell of a page: a 404 there is no missing image.
+			if req.URL == first {
+				return resp, nil
+			}
+
+			_ = resp.Body.Close()
+
+			return nil, fmt.Errorf("a page of the tag list, %s, answered %d", req.URL.Redacted(), resp.StatusCode)
+		}
+
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, left+1))
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+
+		if left -= int64(len(raw)); left < 0 {
+			return nil, fmt.Errorf("the tag list is larger than %d bytes", maxTagBytes)
+		}
+
+		var page struct {
+			Tags []string `json:"tags"`
+		}
+		if err := response.Unmarshal(raw, &page); err != nil {
+			return nil, fmt.Errorf("the tag list: %w", err)
+		}
+
+		tags = append(tags, page.Tags...)
+		next := nextLink.FindStringSubmatch(strings.Join(resp.Header.Values("Link"), ", "))
+		if next == nil {
+			return tagsAnswer(resp, tags)
+		}
+
+		target, err := req.URL.Parse(next[1])
+		if err != nil {
+			return nil, fmt.Errorf("the tag list's next page: %w", err)
+		}
+
+		if !SameOrigin(target, first) {
+			return nil, fmt.Errorf("the tag list's next page is on another host, %s", target.Host)
+		}
+
+		// The credential is send's to put on, a kept token may have been renewed since.
+		req = req.Clone(ctx)
+		req.URL, req.Host = target, ""
+		req.Header.Del("Authorization")
+	}
+
+	return nil, fmt.Errorf("the tag list has more than %d pages", maxTagPages)
+}
+
+// tagsAnswer is resp, the last page's, with the whole list for its body.
+func tagsAnswer(resp *http.Response, tags []string) (*http.Response, error) {
+	body, err := response.Marshal(map[string][]string{"tags": tags})
+	if err != nil {
+		return nil, err
+	}
+
+	resp.Header.Del("ETag")
+	resp.Body, resp.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+
+	return resp, nil
+}
+
+// send sends a request the way a registry wants it: with the token its realm gives for the image, asked for when
 // the registry answers 401 and kept while it lasts, or its user and password when it asks for basic, and through the
 // redirects to where a blob is kept. password is the upstream's, opened.
-func (p *ociPolicy) Fetch(ctx context.Context, client *http.Client, up *mirrormodel.Upstream, req *http.Request,
+func (p *ociPolicy) send(ctx context.Context, client *http.Client, up *mirrormodel.Upstream, req *http.Request,
 	password string,
 ) (*http.Response, error) {
 	image := strings.TrimPrefix(req.URL.Path, "/v2/")

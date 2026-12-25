@@ -2,10 +2,12 @@ package mirror
 
 import (
 	"context"
+	"encoding/json/v2"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -145,5 +147,81 @@ func TestPlainRepodataIsAskedForAgain(t *testing.T) {
 				t.Errorf("%s = %s, want %s", path, body, last)
 			}
 		}
+	}
+}
+
+// A tag list is read to its last page and kept whole, and one that cannot be is refused rather than cut short.
+func TestTagListPages(t *testing.T) {
+	const list = "/v2/team/app/tags/list"
+	for name, tc := range map[string]struct {
+		link string
+		want []string
+		fail string
+
+		// plain is a registry that refuses a page size.
+		plain bool
+	}{
+		"followed":          {link: `<` + list + `?last=1.1&n=2>; rel="next"`, want: []string{"1.0", "1.1", "1.2"}},
+		"relative":          {link: `<list?last=1.1>; rel=next`, want: []string{"1.0", "1.1", "1.2"}},
+		"no page size":      {link: `<` + list + `?last=1.1>; rel="next"`, want: []string{"1.0", "1.1", "1.2"}, plain: true},
+		"another host":      {link: `<http://elsewhere.test` + list + `?last=1.1>; rel="next"`, fail: "another host"},
+		"a page is missing": {link: `<` + list + `?last=gone>; rel="next"`, fail: "answered 404"},
+		"never ends":        {link: `<` + list + `>; rel="next"`, fail: "pages"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, cache, _ := testMirror(t)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("ETag", `"page"`)
+				if r.Header.Get("If-None-Match") != "" {
+					t.Error("a page was asked for with a validator")
+				}
+
+				if tc.plain && r.URL.Query().Has("n") {
+					w.WriteHeader(http.StatusBadRequest)
+
+					return
+				}
+
+				switch r.URL.Query().Get("last") {
+				case "":
+					w.Header().Set("Link", tc.link)
+					_, _ = w.Write([]byte(`{"name":"team/app","tags":["1.0","1.1"]}`))
+				case "1.1":
+					_, _ = w.Write([]byte(`{"name":"team/app","tags":["1.2"]}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer upstream.Close()
+
+			// A list kept before, with a validator of its first page.
+			cache.entries["tags/team/app"] = mirrormodel.Entry{RepoID: "r", Format: "oci", Path: "tags/team/app",
+				Status: http.StatusOK, Headers: map[string]string{"ETag": `"page"`}}
+
+			up := &mirrormodel.Upstream{RepoID: "r", Format: "oci", URL: upstream.URL}
+			_, body, err := m.ReadFresh(t.Context(), up, "tags/team/app", 1<<20)
+			if tc.fail != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.fail) {
+					t.Errorf("err = %v, want one of %q", err, tc.fail)
+				}
+
+				return
+			}
+
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var got struct {
+				Tags []string `json:"tags"`
+			}
+			if err := json.Unmarshal(body, &got); err != nil || !slices.Equal(got.Tags, tc.want) {
+				t.Errorf("tags = %v %v, want %v", got.Tags, err, tc.want)
+			}
+
+			if etag := cache.entries["tags/team/app"].Headers["ETag"]; etag != "" {
+				t.Errorf("the whole list kept a page's ETag %s", etag)
+			}
+		})
 	}
 }
