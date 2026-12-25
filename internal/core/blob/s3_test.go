@@ -5,12 +5,17 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/yousysadmin/pkgyard/internal/core/awsapi"
 )
 
 // Against a real S3 compatible store when one is configured: task test-s3 runs it on rustfs from compose.yaml,
@@ -218,4 +223,78 @@ func TestS3EndpointPathAndRetry(t *testing.T) {
 	if err != nil || !strings.Contains(presigned, want+"?") {
 		t.Errorf("presigned = %s %v", presigned, err)
 	}
+}
+
+// pipeListener serves the connections a transport opens in memory, so a test runs on synctest's clock.
+type pipeListener struct{ conns chan net.Conn }
+
+func (l pipeListener) dial(ctx context.Context, _, _ string) (net.Conn, error) {
+	client, server := net.Pipe()
+	select {
+	case l.conns <- server:
+		return client, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (l pipeListener) Accept() (net.Conn, error) {
+	c, ok := <-l.conns
+	if !ok {
+		return nil, net.ErrClosed
+	}
+
+	return c, nil
+}
+
+func (pipeListener) Close() error   { return nil }
+func (pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+// A blob that takes longer than any call may is read to its end, while a store that never answers is given up on.
+func TestS3SlowTransfer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := pipeListener{conns: make(chan net.Conn)}
+		silent := Hash([]byte("silent"))
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.HasSuffix(r.URL.Path, silent) {
+				<-r.Context().Done()
+
+				return
+			}
+
+			w.Header().Set("Content-Length", "10")
+			_, _ = io.WriteString(w, "first")
+			_ = http.NewResponseController(w).Flush()
+			time.Sleep(time.Hour)
+			_, _ = io.WriteString(w, "later")
+		})}
+		go func() { _ = srv.Serve(l) }()
+
+		base, _ := url.Parse("http://s3.test")
+		client := s3Client()
+		transport := client.Transport.(*http.Transport)
+		transport.Proxy, transport.DialContext = nil, l.dial
+		s := &S3{cfg: S3Config{Bucket: "b", Region: "us-east-1", PathStyle: true}, base: base, client: client,
+			creds: &awsapi.Provider{Static: awsapi.Credentials{AccessKeyID: "k", SecretAccessKey: "s"}}}
+
+		rc, _, err := s.Open(t.Context(), Hash([]byte("slow")))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		got, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil || string(got) != "firstlater" {
+			t.Errorf("a slow blob = %q, %v", got, err)
+		}
+
+		if rc, _, err := s.Open(t.Context(), silent); err == nil {
+			_ = rc.Close()
+			t.Error("a store that never answers opened a blob")
+		}
+
+		transport.CloseIdleConnections()
+		close(l.conns)
+		_ = srv.Close()
+	})
 }

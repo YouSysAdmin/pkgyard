@@ -46,6 +46,23 @@ type S3 struct {
 	creds  *awsapi.Provider
 }
 
+const (
+	// s3HeaderTimeout is how long S3 may take to start answering once it has the whole request.
+	s3HeaderTimeout = 2 * time.Minute
+
+	// s3CallTimeout bounds a call that moves no blob, its retries included.
+	s3CallTimeout = 10 * time.Minute
+)
+
+// s3Client has no timeout of its own: it would cut a large blob off in the middle of its body. A transfer lasts as
+// long as its context, only the wait for an answer is bounded.
+func s3Client() *http.Client {
+	t := netproxy.Transport().Clone()
+	t.ResponseHeaderTimeout = s3HeaderTimeout
+
+	return &http.Client{Transport: t}
+}
+
 // NewS3 validates the config and checks the bucket answers.
 func NewS3(ctx context.Context, cfg S3Config) (*S3, error) {
 	if cfg.Bucket == "" {
@@ -73,11 +90,14 @@ func NewS3(ctx context.Context, cfg S3Config) (*S3, error) {
 	s := &S3{
 		cfg:    cfg,
 		base:   base,
-		client: netproxy.Client(10 * time.Minute),
+		client: s3Client(),
 		creds:  &awsapi.Provider{Static: awsapi.Credentials{AccessKeyID: cfg.AccessKeyID, SecretAccessKey: cfg.SecretAccessKey, Token: cfg.SessionToken}},
 	}
 
 	// A HEAD on the bucket fails fast on a typo, bad keys or no network, at boot rather than at the first upload.
+	ctx, cancel := context.WithTimeout(ctx, s3CallTimeout)
+	defer cancel()
+
 	resp, err := s.do(ctx, http.MethodHead, "", nil, awsapi.EmptySHA256, 0)
 	if err != nil {
 		return nil, fmt.Errorf("s3: bucket %s: %w", cfg.Bucket, err)
@@ -308,6 +328,9 @@ func (s *S3) Stat(ctx context.Context, hash string) (Info, error) {
 		return Info{}, ErrNotFound
 	}
 
+	ctx, cancel := context.WithTimeout(ctx, s3CallTimeout)
+	defer cancel()
+
 	resp, err := s.do(ctx, http.MethodHead, s.key(hash), nil, awsapi.EmptySHA256, 0)
 	if err != nil {
 		return Info{}, err
@@ -383,6 +406,9 @@ func (s *S3) List(ctx context.Context, fn func(Info) error) error {
 }
 
 func (s *S3) listPage(ctx context.Context, u *url.URL) (*listPage, error) {
+	ctx, cancel := context.WithTimeout(ctx, s3CallTimeout)
+	defer cancel()
+
 	resp, err := s.send(ctx, http.MethodGet, u, nil, awsapi.EmptySHA256, 0)
 	if err != nil {
 		return nil, err
@@ -407,6 +433,9 @@ func (s *S3) Delete(ctx context.Context, hash string) error {
 	if !ValidHash(hash) {
 		return nil
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, s3CallTimeout)
+	defer cancel()
 
 	resp, err := s.do(ctx, http.MethodDelete, s.key(hash), nil, awsapi.EmptySHA256, 0)
 	if err != nil {
