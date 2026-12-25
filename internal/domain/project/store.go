@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yousysadmin/pkgyard/internal/database"
+	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	projectmodel "github.com/yousysadmin/pkgyard/internal/models/project"
 )
 
@@ -72,6 +73,17 @@ func (s *Store) Put(ctx context.Context, p *projectmodel.Project) error {
 			name = excluded.name,
 			description = excluded.description`,
 		p.ID, p.Name, p.Description, p.CreatedAt)
+
+	return err
+}
+
+// Update changes a project's name and description, nil for one that stays.
+func (s *Store) Update(ctx context.Context, id string, name, description *string) error {
+	_, err := s.Exec(ctx, `
+		UPDATE projects
+		SET name = COALESCE(?, name),
+			description = COALESCE(?, description)
+		WHERE id = ?`, name, description, id)
 
 	return err
 }
@@ -175,6 +187,27 @@ func (s *Store) PutRole(ctx context.Context, r *projectmodel.Role) error {
 		r.ID, r.ProjectID, r.Name, r.Description, database.MustJSON(r.Permissions), r.CreatedAt)
 
 	return err
+}
+
+// UpdateRole writes what ch changes of a role while its permissions are still those of r, which the caller was held
+// to: a role widened, narrowed or deleted since is left alone.
+func (s *Store) UpdateRole(ctx context.Context, r *projectmodel.Role, ch store.RoleChange) (bool, error) {
+	var permissions any
+	if ch.Permissions != nil {
+		permissions = database.MustJSON(*ch.Permissions)
+	}
+
+	n, err := database.Affected(s.Exec(ctx, `
+		UPDATE project_roles
+		SET name = COALESCE(?, name),
+			description = COALESCE(?, description),
+			permissions = COALESCE(?, permissions)
+		WHERE project_id = ?
+			AND id = ?
+			AND permissions = ?`,
+		ch.Name, ch.Description, permissions, r.ProjectID, r.ID, database.MustJSON(r.Permissions)))
+
+	return n == 1, err
 }
 
 // DeleteRole removes a role no member holds, the reference refuses one that is held.

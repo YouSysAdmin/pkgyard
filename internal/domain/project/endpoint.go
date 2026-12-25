@@ -13,6 +13,7 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/core/response"
 	"github.com/yousysadmin/pkgyard/internal/core/validation"
 	"github.com/yousysadmin/pkgyard/internal/domain"
+	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	"github.com/yousysadmin/pkgyard/internal/models/permission"
 	projectmodel "github.com/yousysadmin/pkgyard/internal/models/project"
 	usermodel "github.com/yousysadmin/pkgyard/internal/models/user"
@@ -93,15 +94,16 @@ func (h *Handler) Update(c fiber.Ctx) error {
 	}
 
 	if in.Name != nil {
-		p.Name = strings.ToLower(*in.Name)
+		*in.Name = strings.ToLower(*in.Name)
 	}
 
-	if in.Description != nil {
-		p.Description = *in.Description
-	}
-
-	if err := h.Runtime.Store.Project.Put(c.Context(), p); err != nil {
+	if err := h.Runtime.Store.Project.Update(c.Context(), p.ID, in.Name, in.Description); err != nil {
 		return response.Internal(c, err)
+	}
+
+	// Read again: it may be gone meanwhile, or changed by another request too.
+	if p, resp = h.loadProject(c); resp != nil {
+		return resp
 	}
 
 	return response.Success(c, GetResponse{Project: p})
@@ -244,24 +246,27 @@ func (h *Handler) UpdateRole(c fiber.Ctx) error {
 		if resp := checkPermissions(c, rc, *in.Permissions); resp != nil {
 			return resp
 		}
-
-		r.Permissions = *in.Permissions
 	}
 
 	if in.Name != nil {
 		r.Name = *in.Name
+		if err := h.uniqueRoleName(c, r); err != nil {
+			return err
+		}
 	}
 
-	if in.Description != nil {
-		r.Description = *in.Description
-	}
-
-	if err := h.uniqueRoleName(c, r); err != nil {
-		return err
-	}
-
-	if err := h.Runtime.Store.Project.PutRole(c.Context(), r); err != nil {
+	updated, err := h.Runtime.Store.Project.UpdateRole(c.Context(), r,
+		store.RoleChange{Name: in.Name, Description: in.Description, Permissions: in.Permissions})
+	if err != nil {
 		return response.Internal(c, err)
+	}
+
+	if !updated {
+		return response.Conflict(c, "the role was changed meanwhile, look at it again")
+	}
+
+	if r, resp = h.loadRole(c, rc); resp != nil {
+		return resp
 	}
 
 	return response.Success(c, RoleResponse{Role: r})

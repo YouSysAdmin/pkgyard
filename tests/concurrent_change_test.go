@@ -252,11 +252,13 @@ func TestLastAdminAtOnce(t *testing.T) {
 	}
 }
 
-// An edit of one part of an account leaves what another request changed meanwhile.
+// An edit of one part of an account, a role or a project leaves what another request changed meanwhile.
 func TestEditKeepsOtherChanges(t *testing.T) {
 	db, st := dbtest.Open(t)
 	a := projectClient{t: t, srv: server.New(testRuntime(st))}
 	admin := person(t, st, a, usermodel.RoleAdmin, nil)
+	p := newProject(t, st, "edit")
+	tok := member(t, st, a, p, permission.All)
 	exec := func(q string, args ...any) func(tx *sql.Tx) error {
 		return func(tx *sql.Tx) error {
 			_, err := tx.Exec(q, args...)
@@ -274,6 +276,46 @@ func TestEditKeepsOtherChanges(t *testing.T) {
 		got, _ := out["user"].(map[string]any)
 		if code != http.StatusOK || got["disabled"] != true || got["email"] != "new@example.com" {
 			t.Errorf("a new email of an account disabled meanwhile: %d %v", code, out)
+		}
+	})
+
+	t.Run("role", func(t *testing.T) {
+		r := &projectmodel.Role{ID: ids.New(), ProjectID: p.ID, Name: "Builders",
+			Permissions: []string{"repos:read", "repos:write"}}
+		must(t, st.Project.PutRole(t.Context(), r))
+		path := "/api/v1/project/roles/" + r.ID
+		describe := func() (int, map[string]any) {
+			return a.call("PATCH", path, tok, p.ID, map[string]any{"description": "build"})
+		}
+
+		// The permissions are what the caller is held to, so a role narrowed or widened meanwhile is looked at again.
+		code, out := during(t, db, exec(`UPDATE project_roles SET permissions = '["repos:read"]' WHERE id = $1`, r.ID), describe)
+		now, err := st.Project.Role(t.Context(), p.ID, r.ID)
+		must(t, err)
+		if code != http.StatusConflict || len(now.Permissions) != 1 || now.Description != "" {
+			t.Errorf("a role narrowed meanwhile: %d %v, now %+v", code, out, now)
+		}
+
+		code, out = during(t, db, exec(`UPDATE project_roles SET name = 'Makers' WHERE id = $1`, r.ID), describe)
+		got, _ := out["role"].(map[string]any)
+		if code != http.StatusOK || got["name"] != "Makers" || got["description"] != "build" {
+			t.Errorf("a role renamed meanwhile: %d %v", code, out)
+		}
+
+		code, out = during(t, db, exec(`DELETE FROM project_roles WHERE id = $1`, r.ID), describe)
+		now, err = st.Project.Role(t.Context(), p.ID, r.ID)
+		if code != http.StatusConflict || err != nil || now != nil {
+			t.Errorf("a role deleted meanwhile: %d %v, now %+v %v", code, out, now, err)
+		}
+	})
+
+	t.Run("project", func(t *testing.T) {
+		code, out := during(t, db, exec(`UPDATE projects SET name = 'edited' WHERE id = $1`, p.ID), func() (int, map[string]any) {
+			return a.call("PATCH", "/api/v1/projects/"+p.ID, admin, "", map[string]any{"description": "packages"})
+		})
+		got, _ := out["project"].(map[string]any)
+		if code != http.StatusOK || got["name"] != "edited" || got["description"] != "packages" {
+			t.Errorf("a project renamed meanwhile: %d %v", code, out)
 		}
 	})
 }

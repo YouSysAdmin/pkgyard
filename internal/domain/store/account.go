@@ -62,6 +62,12 @@ type UserStore interface {
 	LinkIdentity(ctx context.Context, issuer, subject, userID, email string) error
 }
 
+// RoleChange is what an update changes of a role, nil for what stays as it is.
+type RoleChange struct {
+	Name, Description *string
+	Permissions       *[]string
+}
+
 // ProjectStore holds projects, the roles each writes and who belongs to them.
 // Access is a user's permissions in every project at once.
 type ProjectStore interface {
@@ -69,11 +75,18 @@ type ProjectStore interface {
 	GetByName(ctx context.Context, name string) (*projectmodel.Project, error)
 	List(ctx context.Context, userID string) ([]*projectmodel.Project, error)
 	Put(ctx context.Context, p *projectmodel.Project) error
+
+	// Update writes the name and the description, nil for one that stays.
+	Update(ctx context.Context, id string, name, description *string) error
 	Create(ctx context.Context, p *projectmodel.Project, roles ...*projectmodel.Role) error
 	Delete(ctx context.Context, id string) error
 	Roles(ctx context.Context, projectID string) ([]*projectmodel.Role, error)
 	Role(ctx context.Context, projectID, id string) (*projectmodel.Role, error)
 	PutRole(ctx context.Context, r *projectmodel.Role) error
+
+	// UpdateRole writes what ch changes of the role read as r, false when its permissions are others by now or it is
+	// gone.
+	UpdateRole(ctx context.Context, r *projectmodel.Role, ch RoleChange) (bool, error)
 	DeleteRole(ctx context.Context, projectID, id string) (bool, error)
 	Members(ctx context.Context, projectID string) ([]*projectmodel.Member, error)
 	Member(ctx context.Context, projectID, userID string) (*projectmodel.Member, error)
