@@ -290,6 +290,8 @@ func (m *Mirror) read(ctx context.Context, get getter, up *mirrormodel.Upstream,
 
 	body, err := readEntry(ctx, m.rt, e, max)
 	if err != nil {
+		m.forget(ctx, e, err)
+
 		return nil, nil, fmt.Errorf("%w: %s is lost from the store: %w", ErrUpstream, p, err)
 	}
 
@@ -351,6 +353,9 @@ func (m *Mirror) Alias(ctx context.Context, up *mirrormodel.Upstream, e *mirrorm
 // Open streams a cached entry's body.
 func (m *Mirror) Open(ctx context.Context, e *mirrormodel.Entry) (io.ReadCloser, error) {
 	rc, _, err := m.rt.Blob.Open(ctx, e.BlobHash)
+	if err != nil {
+		m.forget(ctx, e, err)
+	}
 
 	return rc, err
 }
@@ -668,13 +673,25 @@ func inertType(ctype string) bool {
 	return false
 }
 
-// lost answers an entry whose blob is gone: it is dropped, so the next request fetches it again. The entry may be
+// forget makes the next request fetch an entry again when err says its blob is gone. Its validators go too: asked
+// with them the upstream would answer that nothing changed, and the lost file would never come back. The entry may be
 // shared by the clients of one fetch, a copy is changed.
+func (m *Mirror) forget(ctx context.Context, e *mirrormodel.Entry, err error) {
+	if !errors.Is(err, blob.ErrNotFound) {
+		return
+	}
+
+	gone := *e
+	gone.ExpiresAt, gone.Immutable, gone.Headers = time.Time{}, false, nil
+	if err := m.rt.Store.Mirror.PutEntry(ctx, &gone, ""); err != nil {
+		m.rt.Log.Warn("a lost cached file not forgotten", "format", e.Format, "path", e.Path, "err", err)
+	}
+}
+
+// lost answers an entry whose blob is gone, forgotten so the next request fetches it again.
 func (m *Mirror) lost(c fiber.Ctx, e *mirrormodel.Entry, err error) error {
 	if errors.Is(err, blob.ErrNotFound) {
-		gone := *e
-		gone.ExpiresAt, gone.Immutable = time.Time{}, false
-		_ = m.rt.Store.Mirror.PutEntry(c.Context(), &gone, "")
+		m.forget(c.Context(), e, err)
 
 		return response.Coded(c, fiber.StatusServiceUnavailable, "the cached file is gone, ask again")
 	}
