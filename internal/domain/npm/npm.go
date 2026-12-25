@@ -258,34 +258,34 @@ func (h *Handler) tarball(c fiber.Ctx, req Request, name, file string) error {
 	}
 
 	// Fetched from where the upstream's document says, on its host or another, the credential sent to its own alone.
-	target := func(ctx context.Context) (string, error) {
+	target := func(ctx context.Context) (string, mirror.Digest, error) {
 		version, ok := versionOf(name, file)
 		if !ok {
-			return "", mirror.ErrNotListed
+			return "", mirror.Digest{}, mirror.ErrNotListed
 		}
 
 		e, err := h.Mirror.Get(ctx, up, "corgi/"+name)
 		if err != nil {
-			return "", err
+			return "", mirror.Digest{}, err
 		}
 
 		if e.Status != fiber.StatusOK {
-			return "", mirror.ErrNotListed
+			return "", mirror.Digest{}, mirror.ErrNotListed
 		}
 
 		body, err := h.Mirror.Open(ctx, e)
 		if err != nil {
-			return "", err
+			return "", mirror.Digest{}, err
 		}
 
 		defer func() { _ = body.Close() }()
 
-		url, err := tarballURL(io.LimitReader(body, documentLimit), version)
+		url, digest, err := upstreamTarball(io.LimitReader(body, documentLimit), version)
 		if err != nil || url == "" {
-			return "", cmp.Or(err, mirror.ErrNotListed)
+			return "", mirror.Digest{}, cmp.Or(err, mirror.ErrNotListed)
 		}
 
-		return url, nil
+		return url, digest, nil
 	}
 
 	return h.Mirror.ServeFrom(c, up, "tarball/"+path, req.Repo.Public(), target)

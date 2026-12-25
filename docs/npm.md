@@ -43,5 +43,6 @@ projects publish under as private before they publish there.
 
 The package's document, whole or the abbreviated one npm install asks for, is kept five minutes and asked for again
 with its ETag. Its tarball URLs are pointed at the repository, so every tarball comes through it, kept for good,
-fetched once however many machines ask. While the upstream does not answer, what is kept is served. See
+fetched once however many machines ask. A tarball is checked against the integrity the document gives it, its shasum
+when it has none, and one that is another is answered with a 502 and never kept. While the upstream does not answer, what is kept is served. See
 [Mirrors](mirrors.md) for the cache, its limits and its metrics.

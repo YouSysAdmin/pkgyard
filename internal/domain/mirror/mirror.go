@@ -7,6 +7,7 @@ package mirror
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -52,8 +53,8 @@ type Policy interface {
 // Verifier is a policy whose paths may name the digest of what they hold: an answer of another digest is refused
 // before anything is cached, never kept to be refused again on every request.
 type Verifier interface {
-	// Digest is the sha256 hex a path names, false for a path that names none.
-	Digest(path string) (string, bool)
+	// Digest is what a path names, the zero one for a path that names none.
+	Digest(path string) Digest
 }
 
 // policies are the formats a repository may mirror.
@@ -117,8 +118,9 @@ func (m *Mirror) Serve(c fiber.Ctx, up *mirrormodel.Upstream, path string, publi
 }
 
 // Target is the URL a cached path is fetched from when the upstream's own index names it, a file on another host
-// for one, asked for only when the path is fetched. ErrNotListed when the index has no such file.
-type Target func(ctx context.Context) (string, error)
+// for one, with the digest the index gives it, asked for only when the path is fetched. ErrNotListed when the index
+// has no such file.
+type Target func(ctx context.Context) (string, Digest, error)
 
 // ErrNotListed is a file the upstream's index does not name, answered as a 404.
 var ErrNotListed = errors.New("the upstream does not list it")
@@ -152,8 +154,10 @@ func (m *Mirror) Failed(path string, err error) string {
 		m.rt.Log.Warn("mirror upstream failed", "path", path, "err", err)
 	}
 
-	if errors.Is(err, ErrNotVerified) {
-		return ErrNotVerified.Error()
+	for _, kind := range []error{ErrNotVerified, ErrMismatch} {
+		if errors.Is(err, kind) {
+			return kind.Error()
+		}
 	}
 
 	return ErrUpstream.Error()
@@ -426,9 +430,14 @@ func (m *Mirror) get(ctx context.Context, up *mirrormodel.Upstream, policy Polic
 ) (*mirrormodel.Entry, string, error) {
 	upstreamPath, extra := policy.Request(path)
 	target := strings.TrimRight(up.URL, "/") + "/" + upstreamPath
+	var want Digest
+	if v, ok := policy.(Verifier); ok {
+		want = v.Digest(path)
+	}
+
 	if from != nil {
 		var err error
-		if target, err = from(ctx); err != nil {
+		if target, want, err = from(ctx); err != nil {
 			return nil, "", err
 		}
 	}
@@ -501,7 +510,13 @@ func (m *Mirror) get(ctx context.Context, up *mirrormodel.Upstream, policy Polic
 	}
 
 	limit := m.rt.Config.Limits.UploadBytes()
-	hash, size, err := m.rt.Blob.Put(ctx, io.LimitReader(resp.Body, limit+1))
+	body := io.LimitReader(resp.Body, limit+1)
+	sum := want.hasher()
+	if sum != nil {
+		body = io.TeeReader(body, sum)
+	}
+
+	hash, size, err := m.rt.Blob.Put(ctx, body)
 	if err != nil {
 		return nil, "", err
 	}
@@ -510,10 +525,8 @@ func (m *Mirror) get(ctx context.Context, up *mirrormodel.Upstream, policy Polic
 		return nil, "", fmt.Errorf("%s is larger than limits.upload", target)
 	}
 
-	if v, ok := policy.(Verifier); ok {
-		if want, named := v.Digest(path); named && hash != want {
-			return nil, "", fmt.Errorf("%s sent something else than sha256:%s", target, want)
-		}
+	if sum != nil && hex.EncodeToString(sum.Sum(nil)) != want.Hex {
+		return nil, "", fmt.Errorf("%w: %s is not %s:%s", ErrMismatch, target, want.Algo, want.Hex)
 	}
 
 	headers := map[string]string{}

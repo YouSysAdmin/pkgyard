@@ -78,13 +78,15 @@ func TestPyPIIndex(t *testing.T) {
 	p := newProject(t, st, "pypi")
 	tok := member(t, st, a, p, permission.All)
 
+	const sixMetadata = "Metadata-Version: 2.1\nName: six\nVersion: 1.17.0\n"
+
 	// The files are on a host of their own, as pypi.org's are on files.pythonhosted.org.
 	files := &counted{asked: map[string]int{}, serve: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/packages/six-1.17.0-py2.py3-none-any.whl":
 			_, _ = w.Write([]byte("SIX WHEEL"))
 		case "/packages/six-1.17.0-py2.py3-none-any.whl.metadata":
-			_, _ = w.Write([]byte("Metadata-Version: 2.1\nName: six\nVersion: 1.17.0\n"))
+			_, _ = w.Write([]byte(sixMetadata))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -104,7 +106,7 @@ func TestPyPIIndex(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"meta":{"api-version":"1.1"},"name":"six","files":[{"filename":"six-1.17.0-py2.py3-none-any.whl",
 				"url":"%s/packages/six-1.17.0-py2.py3-none-any.whl","hashes":{"sha256":"%s"},"core-metadata":{"sha256":"%s"}},
 				{"filename":"six-1.16.0.tar.gz","url":"%s/packages/six-1.16.0.tar.gz","hashes":{},"yanked":"old"}]}`,
-				filesSrv.URL, strings.Repeat("a", 64), strings.Repeat("d", 64), filesSrv.URL)
+				filesSrv.URL, sha256Hex([]byte("SIX WHEEL")), sha256Hex([]byte(sixMetadata)), filesSrv.URL)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -244,7 +246,7 @@ func TestPyPIIndex(t *testing.T) {
 	page.Files = nil
 	must(t, json.Unmarshal(body, &page))
 	if code != http.StatusOK || len(page.Files) != 2 || !strings.HasSuffix(page.Files[0].URL, base+"files/six/six-1.17.0-py2.py3-none-any.whl") ||
-		page.Files[0].CoreMetadata["sha256"] != strings.Repeat("d", 64) || page.Files[1].Yanked != "old" {
+		page.Files[0].CoreMetadata["sha256"] != sha256Hex([]byte(sixMetadata)) || page.Files[1].Yanked != "old" {
 		t.Fatalf("an upstream page: %d %s", code, body)
 	}
 

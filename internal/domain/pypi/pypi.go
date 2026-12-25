@@ -258,10 +258,10 @@ func (h *Handler) file(c fiber.Ctx, req Request, rest string) error {
 	}
 
 	// The URL is the one the upstream's page gives for the file, on whatever host, asked for once it is fetched.
-	target := func(ctx context.Context) (string, error) {
+	target := func(ctx context.Context) (string, mirror.Digest, error) {
 		_, listed, err := h.upstreamFiles(ctx, req.Repo, name)
 		if err != nil {
-			return "", err
+			return "", mirror.Digest{}, err
 		}
 
 		for _, f := range listed {
@@ -270,13 +270,13 @@ func (h *Handler) file(c fiber.Ctx, req Request, rest string) error {
 			}
 
 			if metadata {
-				return f.URL + ".metadata", nil
+				return f.URL + ".metadata", mirror.NewDigest("sha256", f.Metadata), nil
 			}
 
-			return f.URL, nil
+			return f.URL, mirror.NewDigest("sha256", f.SHA256), nil
 		}
 
-		return "", mirror.ErrNotListed
+		return "", mirror.Digest{}, mirror.ErrNotListed
 	}
 
 	return h.Mirror.ServeFrom(c, up, "files/"+name+"/"+filename, req.Repo.Public(), target)

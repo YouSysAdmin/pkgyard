@@ -60,5 +60,6 @@ the projects' names never reaches them. Names are compared as PEP 503 normalizes
 A project's page is kept five minutes and asked for again with its ETag. Its files are pointed at the repository, so
 every file comes through it, kept for good, fetched once however many machines ask. pypi.org keeps its files on
 another host, files.pythonhosted.org: a file is fetched from the address the upstream's page gives for it, and from
-nowhere else. While the upstream does not answer, what is kept is served. See [Mirrors](mirrors.md) for the cache,
+nowhere else. It is checked against the SHA-256 the page gives it, its core metadata too, and one that is another is
+answered with a 502 and never kept. While the upstream does not answer, what is kept is served. See [Mirrors](mirrors.md) for the cache,
 its limits and its metrics.

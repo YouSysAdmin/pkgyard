@@ -79,6 +79,19 @@ func (p osPolicy) Immutable(path string) bool {
 	return false
 }
 
+// Digest is what an apt index by its hash is named by. The packages are checked by the machines, against the signed
+// indexes.
+func (p osPolicy) Digest(path string) Digest {
+	if p.format != "apt" {
+		return Digest{}
+	}
+
+	_, file, _ := strings.Cut(path, "/by-hash/")
+	algo, sum, _ := strings.Cut(file, "/")
+
+	return NewDigest(strings.TrimSuffix(algo, "Sum"), sum)
+}
+
 // DefaultTTL is five minutes: an index updated upstream reaches the machines within it.
 func (osPolicy) DefaultTTL() time.Duration { return 5 * time.Minute }
 

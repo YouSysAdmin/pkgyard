@@ -87,13 +87,15 @@ func (*ociPolicy) Immutable(path string) bool {
 }
 
 // Digest is the hex of a blob, or of a manifest asked for by its digest.
-func (*ociPolicy) Digest(path string) (string, bool) {
+func (*ociPolicy) Digest(path string) Digest {
 	kind, _, ref, ok := ociSplit(path)
 	if !ok || kind == "tags" {
-		return "", false
+		return Digest{}
 	}
 
-	return strings.CutPrefix(ref, "sha256:")
+	sum, _ := strings.CutPrefix(ref, "sha256:")
+
+	return NewDigest("sha256", sum)
 }
 
 // DefaultTTL is ten minutes: a tag moved upstream reaches the mirror's clients within it, and a registry that counts

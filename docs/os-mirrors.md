@@ -49,7 +49,8 @@ kept for good, fetched once however many machines ask, read from the bucket by a
 `storage.s3.redirect`. The indexes that name them, `InRelease` and `Release`, `repomd.xml`, a pacman database,
 `APKINDEX.tar.gz`, are asked for again after five minutes with their ETag. apt and dnf read the rest by digest, so an
 update upstream between two requests never mixes indexes of two versions. While the upstream does not answer, what
-is kept is served. A redirect of the upstream, to https or to a CDN, is followed.
+is kept is served. An index by its hash that is not what its name says is answered with a 502 and never kept: apt
+would refuse it from every machine for as long as it was. A redirect of the upstream, to https or to a CDN, is followed.
 
 ## Signing again
 
