@@ -294,13 +294,14 @@ func (s *Store) DropUploads(ctx context.Context, before time.Time) (int, error) 
 	return int(n), err
 }
 
-// UnlinkUnused unlinks the blobs no manifest of their repository names.
+// UnlinkUnused unlinks the blobs no manifest of their repository names. The manifests' blobs are listed once and
+// joined: asking of each blob whether some manifest contains it reads every manifest for every blob.
 func (s *Store) UnlinkUnused(ctx context.Context, before time.Time) (int, error) {
 	n, err := database.Affected(s.Exec(ctx, `
 		DELETE FROM oci_blobs b
 		WHERE b.created_at < ?
-			AND NOT EXISTS (SELECT 1 FROM oci_manifests m
-				WHERE m.repo_id = b.repo_id AND m.blobs @> jsonb_build_array(b.digest))`,
+			AND NOT EXISTS (SELECT 1 FROM oci_manifests m, jsonb_array_elements_text(m.blobs) d
+				WHERE m.repo_id = b.repo_id AND d = b.digest)`,
 		before))
 
 	return int(n), err

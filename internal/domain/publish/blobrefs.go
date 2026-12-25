@@ -37,10 +37,13 @@ const blobRefs = `
 		UNION ALL
 		SELECT blob_hash, 'cache', repo_id, format, path, size FROM upstream_cache WHERE blob_hash <> ''
 		UNION ALL
-		SELECT b.digest, 'image blob', b.repo_id, 'oci', COALESCE((
-			SELECT string_agg(DISTINCT m.image, ', ') FROM oci_manifests m
-			WHERE m.repo_id = b.repo_id AND m.blobs @> jsonb_build_array(b.digest)), ''), b.size
+		SELECT b.digest, 'image blob', b.repo_id, 'oci', COALESCE(n.images, ''), b.size
 		FROM oci_blobs b
+		LEFT JOIN (
+			SELECT m.repo_id, d AS digest, string_agg(DISTINCT m.image, ', ') AS images
+			FROM oci_manifests m, jsonb_array_elements_text(m.blobs) d
+			GROUP BY m.repo_id, d
+		) n ON n.repo_id = b.repo_id AND n.digest = b.digest
 		UNION ALL
 		SELECT digest, 'image manifest', repo_id, 'oci', image, size FROM oci_manifests
 		UNION ALL
