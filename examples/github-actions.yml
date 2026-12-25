@@ -25,7 +25,7 @@ jobs:
         run: make packages
 
       - uses: actions/setup-go@v6
-        with: { go-version: '1.27.4' }
+        with: { go-version: '1.27.5' }
 
       - name: Install the pkgyard CLI
         run: go install github.com/yousysadmin/pkgyard/cmd/pkgyard@latest

@@ -9,7 +9,7 @@ RUN npm run build
 # Build the binaries. Pure Go, so CGO stays off and the result runs on
 # any matching-arch base image. pkgyard-server embeds the console built
 # above, pkgyard is the operator CLI beside it.
-FROM golang:1.27.4-alpine AS build
+FROM golang:1.27.5-alpine AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
