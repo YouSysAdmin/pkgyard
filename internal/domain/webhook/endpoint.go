@@ -17,6 +17,7 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/core/validation"
 	"github.com/yousysadmin/pkgyard/internal/database"
 	"github.com/yousysadmin/pkgyard/internal/domain"
+	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	webhookmodel "github.com/yousysadmin/pkgyard/internal/models/webhook"
 )
 
@@ -117,51 +118,58 @@ func (h *Handler) Update(c fiber.Ctx) error {
 		return resp
 	}
 
-	if in.Name != nil {
-		w.Name = *in.Name
-	}
-
+	ch := store.WebhookChange{Name: in.Name, Active: in.Active}
 	if in.URL != nil {
 		if w.URL, err = checkURL(*in.URL); err != nil {
 			return response.BadRequest(c, err.Error())
 		}
+
+		ch.URL = &w.URL
 	}
 
 	if in.Events != nil {
 		if w.Events, err = checkEvents(*in.Events); err != nil {
 			return response.BadRequest(c, err.Error())
 		}
+
+		ch.Events = &w.Events
 	}
 
 	if in.Repo != nil {
 		if err := h.setRepo(c, w, *in.Repo); err != nil {
 			return err
 		}
-	}
 
-	if in.Active != nil {
-		w.Active = *in.Active
+		ch.RepoID = &w.RepoID
 	}
 
 	if in.Proxy != nil {
 		if w.Proxy, err = h.Runtime.Config.Outbound.PickProxy(*in.Proxy); err != nil {
 			return response.BadRequest(c, err.Error())
 		}
+
+		ch.Proxy = &w.Proxy
 	}
 
-	secret, sealed := "", ""
+	secret := ""
 	if in.RotateSecret {
-		if secret, sealed, err = h.newSecret(); err != nil {
+		if secret, ch.Sealed, err = h.newSecret(); err != nil {
 			return response.Internal(c, err)
 		}
 	}
 
-	if err := h.Runtime.Store.Webhook.Update(c.Context(), w, sealed); err != nil {
+	if err := h.Runtime.Store.Webhook.Update(c.Context(), w.ID, ch); err != nil {
 		if database.UniqueViolation(err, "") {
-			return response.Conflict(c, "the project already has a webhook named "+w.Name)
+			return response.Conflict(c, "the project already has a webhook named "+*in.Name)
 		}
 
 		return response.Internal(c, err)
+	}
+
+	if w, _, err = h.Runtime.Store.Webhook.Get(c.Context(), w.ID); err != nil {
+		return response.Internal(c, err)
+	} else if w == nil {
+		return response.NotFound(c, "webhook not found")
 	}
 
 	return h.answer(c, w, secret)

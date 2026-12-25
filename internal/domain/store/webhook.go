@@ -7,6 +7,15 @@ import (
 	webhookmodel "github.com/yousysadmin/pkgyard/internal/models/webhook"
 )
 
+// WebhookChange is what an update changes of a webhook, nil for what stays as it is. RepoID "" is every repository,
+// Sealed a new sealed secret, "" to keep the one it has.
+type WebhookChange struct {
+	Name, URL, RepoID, Proxy *string
+	Events                   *[]string
+	Active                   *bool
+	Sealed                   string
+}
+
 // WebhookStore persists the projects' webhooks and the queue and history of their deliveries.
 type WebhookStore interface {
 	// List returns a project's webhooks by name, each with its newest delivery's state, every project's for an empty
@@ -22,8 +31,8 @@ type WebhookStore interface {
 	// Create stores a webhook with its sealed secret, made by the account userID, empty for none.
 	Create(ctx context.Context, w *webhookmodel.Webhook, sealed, userID string) error
 
-	// Update writes what may change of a webhook, and its sealed secret when one is given.
-	Update(ctx context.Context, w *webhookmodel.Webhook, sealed string) error
+	// Update writes what ch changes and nothing else, so a change made meanwhile is not undone.
+	Update(ctx context.Context, id string, ch WebhookChange) error
 
 	// Delete removes a webhook with its deliveries.
 	Delete(ctx context.Context, id string) error

@@ -252,7 +252,7 @@ func TestLastAdminAtOnce(t *testing.T) {
 	}
 }
 
-// An edit of one part of an account, a role or a project leaves what another request changed meanwhile.
+// An edit of one part of an account, a role, a project or a webhook leaves what another request changed meanwhile.
 func TestEditKeepsOtherChanges(t *testing.T) {
 	db, st := dbtest.Open(t)
 	a := projectClient{t: t, srv: server.New(testRuntime(st))}
@@ -316,6 +316,34 @@ func TestEditKeepsOtherChanges(t *testing.T) {
 		got, _ := out["project"].(map[string]any)
 		if code != http.StatusOK || got["name"] != "edited" || got["description"] != "packages" {
 			t.Errorf("a project renamed meanwhile: %d %v", code, out)
+		}
+	})
+
+	t.Run("webhook", func(t *testing.T) {
+		if code, out := a.call("POST", "/api/v1/repos", tok, p.ID, map[string]any{"name": "kit", "visibility": "private"}); code != http.StatusCreated {
+			t.Fatalf("create the repository: %d %v", code, out)
+		}
+
+		code, out := a.call("POST", "/api/v1/webhooks", tok, p.ID, map[string]any{"name": "ci", "url": "https://hooks.example.com/in",
+			"events": []string{"package.uploaded"}, "repo": "kit"})
+		if code != http.StatusCreated {
+			t.Fatalf("create the webhook: %d %v", code, out)
+		}
+
+		id, _ := out["webhook"].(map[string]any)["id"].(string)
+		code, out = during(t, db, exec(`UPDATE webhooks SET active = false WHERE id = $1`, id), func() (int, map[string]any) {
+			return a.call("PATCH", "/api/v1/webhooks/"+id, tok, p.ID, map[string]any{"name": "builds"})
+		})
+		got, _ := out["webhook"].(map[string]any)
+		if code != http.StatusOK || got["active"] != false || got["name"] != "builds" || got["repo"] != "kit" {
+			t.Errorf("a webhook turned off meanwhile: %d %v", code, out)
+		}
+
+		// "" and [] are values too: every repository, every event.
+		code, out = a.call("PATCH", "/api/v1/webhooks/"+id, tok, p.ID, map[string]any{"repo": "", "events": []string{}})
+		w, err := st.Webhook.Find(t.Context(), p.ID, id)
+		if code != http.StatusOK || err != nil || w.RepoID != "" || len(w.Events) != 0 {
+			t.Errorf("a webhook of everything: %d %v, now %+v %v", code, out, w, err)
 		}
 	})
 }

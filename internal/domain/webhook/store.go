@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/yousysadmin/pkgyard/internal/database"
+	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	webhookmodel "github.com/yousysadmin/pkgyard/internal/models/webhook"
 )
 
@@ -92,20 +93,30 @@ func (s *Store) Create(ctx context.Context, w *webhookmodel.Webhook, sealed, use
 	return err
 }
 
-// Update writes a webhook's name, address, events, repository and whether it is active, and its sealed secret
-// when one is given.
-func (s *Store) Update(ctx context.Context, w *webhookmodel.Webhook, sealed string) error {
+// Update writes what ch changes of a webhook and leaves the rest as the row has it now, so an edit of its name does
+// not turn on one turned off meanwhile.
+func (s *Store) Update(ctx context.Context, id string, ch store.WebhookChange) error {
+	var named any
+	if ch.Events != nil {
+		named = database.MustJSON(events(*ch.Events))
+	}
+
+	var repoID string
+	if ch.RepoID != nil {
+		repoID = *ch.RepoID
+	}
+
 	_, err := s.Exec(ctx, `
 		UPDATE webhooks
-		SET name = ?,
-			url = ?,
-			events = ?,
-			repo_id = ?,
-			active = ?,
-			proxy = ?,
+		SET name = COALESCE(?, name),
+			url = COALESCE(?, url),
+			events = COALESCE(?, events),
+			repo_id = CASE WHEN ?::boolean THEN ?::uuid ELSE repo_id END,
+			active = COALESCE(?, active),
+			proxy = COALESCE(?, proxy),
 			secret = COALESCE(NULLIF(?, ''), secret)
 		WHERE id = ?`,
-		w.Name, w.URL, database.MustJSON(events(w.Events)), database.NullStr(w.RepoID), w.Active, w.Proxy, sealed, w.ID)
+		ch.Name, ch.URL, named, ch.RepoID != nil, database.NullStr(repoID), ch.Active, ch.Proxy, ch.Sealed, id)
 
 	return err
 }
