@@ -180,3 +180,100 @@ func TestRepoUpdateKeepsOtherChanges(t *testing.T) {
 		t.Errorf("the repository after: %+v %v", r, err)
 	}
 }
+
+// during runs change in a transaction, sends the request while it is not committed yet and commits once the request
+// waits for it: the request has read the row as it was before the change.
+func during(t *testing.T, db *sql.DB, change func(tx *sql.Tx) error, request func() (int, map[string]any)) (int, map[string]any) {
+	t.Helper()
+	tx, err := db.BeginTx(t.Context(), nil)
+	must(t, err)
+	defer func() { _ = tx.Rollback() }()
+
+	must(t, change(tx))
+
+	var code int
+	var out map[string]any
+	done := make(chan error, 1)
+	go func() {
+		defer func() { done <- nil }()
+
+		code, out = request()
+	}()
+
+	waitBlocked(t, db, done)
+	must(t, tx.Commit())
+	must(t, <-done)
+
+	return code, out
+}
+
+// Of two administrators taking each other's rights away at the same moment one stays, however the second does it.
+func TestLastAdminAtOnce(t *testing.T) {
+	db, st := dbtest.Open(t)
+	a := projectClient{t: t, srv: server.New(testRuntime(st))}
+
+	for name, tc := range map[string]struct {
+		method string
+		body   map[string]any
+	}{
+		"demoted":  {"PATCH", map[string]any{"role": "member"}},
+		"disabled": {"PATCH", map[string]any{"disabled": true}},
+		"deleted":  {"DELETE", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := db.Exec(`DELETE FROM users`)
+			must(t, err)
+			first := &usermodel.User{ID: ids.New(), Email: "first@example.com", Role: usermodel.RoleAdmin}
+			must(t, st.User.Put(t.Context(), first))
+			second := person(t, st, a, usermodel.RoleAdmin, nil)
+
+			// The first administrator demotes the second, who takes the first one's rights at the same moment.
+			code, out := during(t, db, func(tx *sql.Tx) error {
+				if _, err := tx.Exec(`SELECT 1 FROM users WHERE role = 'admin' ORDER BY id FOR NO KEY UPDATE`); err != nil {
+					return err
+				}
+
+				_, err := tx.Exec(`UPDATE users SET role = 'member' WHERE id <> $1`, first.ID)
+
+				return err
+			}, func() (int, map[string]any) {
+				return a.call(tc.method, "/api/v1/users/"+first.ID, second, "", tc.body)
+			})
+			if code != http.StatusConflict {
+				t.Errorf("the last administrator %s: %d %v", name, code, out)
+			}
+
+			var admins int
+			must(t, db.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin' AND NOT disabled`).Scan(&admins))
+			if admins != 1 {
+				t.Errorf("%d administrators are left", admins)
+			}
+		})
+	}
+}
+
+// An edit of one part of an account leaves what another request changed meanwhile.
+func TestEditKeepsOtherChanges(t *testing.T) {
+	db, st := dbtest.Open(t)
+	a := projectClient{t: t, srv: server.New(testRuntime(st))}
+	admin := person(t, st, a, usermodel.RoleAdmin, nil)
+	exec := func(q string, args ...any) func(tx *sql.Tx) error {
+		return func(tx *sql.Tx) error {
+			_, err := tx.Exec(q, args...)
+
+			return err
+		}
+	}
+
+	t.Run("account", func(t *testing.T) {
+		u := &usermodel.User{ID: ids.New(), Email: "old@example.com", Role: usermodel.RoleMember}
+		must(t, st.User.Put(t.Context(), u))
+		code, out := during(t, db, exec(`UPDATE users SET disabled = true WHERE id = $1`, u.ID), func() (int, map[string]any) {
+			return a.call("PATCH", "/api/v1/users/"+u.ID, admin, "", map[string]any{"email": "new@example.com"})
+		})
+		got, _ := out["user"].(map[string]any)
+		if code != http.StatusOK || got["disabled"] != true || got["email"] != "new@example.com" {
+			t.Errorf("a new email of an account disabled meanwhile: %d %v", code, out)
+		}
+	})
+}

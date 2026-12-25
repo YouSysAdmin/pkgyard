@@ -13,6 +13,7 @@ import (
 	"github.com/yousysadmin/pkgyard/internal/core/validation"
 	"github.com/yousysadmin/pkgyard/internal/domain"
 	"github.com/yousysadmin/pkgyard/internal/domain/auth"
+	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	usermodel "github.com/yousysadmin/pkgyard/internal/models/user"
 )
 
@@ -89,48 +90,32 @@ func (h *Handler) Update(c fiber.Ctx) error {
 		return response.BadRequest(c, "the password of a single sign-on account is kept by the provider")
 	}
 
-	if in.Email != nil {
-		u.Email = *in.Email
-	}
-
+	hash := ""
 	if in.Password != nil {
 		if err := auth.CheckPassword(*in.Password); err != nil {
 			return response.BadRequest(c, err.Error())
 		}
 
-		hash, err := auth.HashPassword(*in.Password)
-		if err != nil {
+		if hash, err = auth.HashPassword(*in.Password); err != nil {
 			return response.Internal(c, err)
 		}
-
-		u.PasswordHash = hash
-	}
-
-	if in.Role != nil {
-		u.Role = *in.Role
-	}
-
-	if in.Disabled != nil {
-		u.Disabled = *in.Disabled
 	}
 
 	// The row was read a moment ago: written back whole it would undo a password its owner changed meanwhile, so
-	// each part goes through its own write.
-	if in.Email != nil || in.Disabled != nil {
-		u.Normalize()
-		if err := h.Runtime.Store.User.SetProfile(c.Context(), u.ID, u.Email, u.Disabled); err != nil {
+	// only what the request names is written.
+	if in.Email != nil || in.Role != nil || in.Disabled != nil {
+		ch := store.UserChange{Email: in.Email, Role: in.Role, Disabled: in.Disabled}
+		if err := h.Runtime.Store.User.Update(c.Context(), u.ID, ch); err != nil {
+			if errors.Is(err, ErrLastAdmin) {
+				return response.Conflict(c, err.Error())
+			}
+
 			return response.Internal(c, err)
 		}
 	}
 
 	if in.Password != nil {
-		if err := h.Runtime.Store.User.SetPassword(c.Context(), u.ID, u.PasswordHash); err != nil {
-			return response.Internal(c, err)
-		}
-	}
-
-	if in.Role != nil {
-		if err := h.Runtime.Store.User.SetRole(c.Context(), u.ID, u.Role); err != nil {
+		if err := h.Runtime.Store.User.SetPassword(c.Context(), u.ID, hash); err != nil {
 			return response.Internal(c, err)
 		}
 	}
@@ -142,16 +127,16 @@ func (h *Handler) Update(c fiber.Ctx) error {
 
 		by, _ := domain.Actor(c)
 		h.Runtime.Log.Warn("second factor reset by an administrator", "user", u.ID, "by", by)
-
-		if u, err = domain.LoadWhere(c, "user not found", get, person); err != nil {
-			return err
-		}
 	}
 
 	if (in.Disabled != nil && *in.Disabled) || in.Password != nil || in.ResetSecondFactor {
 		if _, err := h.Runtime.Store.Session.RevokeAll(c.Context(), u.ID); err != nil {
 			return response.Internal(c, err)
 		}
+	}
+
+	if u, err = domain.LoadWhere(c, "user not found", get, person); err != nil {
+		return err
 	}
 
 	return response.Success(c, GetResponse{User: u})
@@ -172,7 +157,7 @@ func (h *Handler) Delete(c fiber.Ctx) error {
 	}
 
 	if err := h.Runtime.Store.User.Delete(c.Context(), u.ID); err != nil {
-		if errors.Is(err, ErrSoleOwner) {
+		if errors.Is(err, ErrSoleOwner) || errors.Is(err, ErrLastAdmin) {
 			return response.Conflict(c, err.Error())
 		}
 

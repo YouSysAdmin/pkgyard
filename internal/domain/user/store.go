@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/yousysadmin/pkgyard/internal/database"
+	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	usermodel "github.com/yousysadmin/pkgyard/internal/models/user"
 )
 
@@ -88,6 +89,10 @@ func (s *Store) List(ctx context.Context) ([]*usermodel.User, error) {
 func (s *Store) Delete(ctx context.Context, id string) error {
 	var n int64
 	err := s.InTx(ctx, func(tx *database.Tx) error {
+		if err := keepAdmin(ctx, tx, id); err != nil {
+			return err
+		}
+
 		// The account's projects are locked as a change of their owners locks them, in one order for everyone, so an
 		// owner stepping down at this moment is waited for.
 		_, err := tx.Exec(ctx, `
@@ -127,6 +132,9 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	return ErrSoleOwner
 }
 
+// ErrLastAdmin refuses leaving the platform without an administrator who can sign in.
+var ErrLastAdmin = errors.New("the account is the last administrator, make someone else one first")
+
 // ErrSoleOwner refuses deleting the account that is the last owner of a project.
 var ErrSoleOwner = errors.New("the account is the last owner of a project, make someone else an owner first")
 
@@ -150,17 +158,59 @@ func (s *Store) SetPassword(ctx context.Context, id, hash string) error {
 	return err
 }
 
-// SetRole changes the role alone.
+// SetRole changes the role alone, to what the identity provider says it is. An administrator changes it by Update.
 func (s *Store) SetRole(ctx context.Context, id, role string) error {
 	_, err := s.Exec(ctx, `UPDATE users SET role = ? WHERE id = ?`, role, id)
 
 	return err
 }
 
-func (s *Store) SetProfile(ctx context.Context, id, email string, disabled bool) error {
-	_, err := s.Exec(ctx, `UPDATE users SET email = ?, disabled = ? WHERE id = ?`, email, disabled, id)
+// keepAdmin refuses with ErrLastAdmin when the account is the only administrator who can sign in, and holds who is one
+// until tx ends: two administrators taking each other's role away each change the other's row, and would each still see
+// themselves as the one who stays.
+func keepAdmin(ctx context.Context, tx *database.Tx, id string) error {
+	if _, err := tx.Exec(ctx, `
+		SELECT 1
+		FROM users
+		WHERE role = 'admin' AND NOT disabled
+		ORDER BY id
+		FOR NO KEY UPDATE`); err != nil {
+		return err
+	}
+
+	last, err := database.Value[bool](tx.QueryRow(ctx, `
+		SELECT role = 'admin' AND NOT disabled AND NOT EXISTS (
+			SELECT 1 FROM users o WHERE o.role = 'admin' AND NOT o.disabled AND o.id <> users.id)
+		FROM users
+		WHERE id = ?`, id))
+	if err == nil && last {
+		return ErrLastAdmin
+	}
 
 	return err
+}
+
+// Update writes what ch changes of an account and leaves the rest as the row has it now, so a new email does not
+// enable an account disabled meanwhile. ErrLastAdmin refuses leaving no administrator who can sign in.
+func (s *Store) Update(ctx context.Context, id string, ch store.UserChange) error {
+	removes := (ch.Role != nil && *ch.Role != usermodel.RoleAdmin) || (ch.Disabled != nil && *ch.Disabled)
+
+	return s.InTx(ctx, func(tx *database.Tx) error {
+		if removes {
+			if err := keepAdmin(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+
+		_, err := tx.Exec(ctx, `
+			UPDATE users
+			SET email = COALESCE(?, email),
+				role = COALESCE(?, role),
+				disabled = COALESCE(?, disabled)
+			WHERE id = ?`, ch.Email, ch.Role, ch.Disabled, id)
+
+		return err
+	})
 }
 
 // SetTOTP stores the sealed secret and whether it is in use. A new secret starts its steps afresh,

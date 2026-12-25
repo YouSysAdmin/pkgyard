@@ -25,6 +25,12 @@ type ServiceAccountStore interface {
 	TouchToken(ctx context.Context, id string, at time.Time) error
 }
 
+// UserChange is what an administrator changes of an account, nil for what stays as it is.
+type UserChange struct {
+	Email, Role *string
+	Disabled    *bool
+}
+
 // UserStore persists accounts. Get returns (nil, nil) for a missing row so a login can answer one uniform refusal.
 type UserStore interface {
 	Get(ctx context.Context, email string) (*usermodel.User, error)
@@ -38,8 +44,9 @@ type UserStore interface {
 	SetPassword(ctx context.Context, id, hash string) error
 	SetRole(ctx context.Context, id, role string) error
 
-	// SetProfile writes the email and the disabled mark alone, an email in use is a unique violation.
-	SetProfile(ctx context.Context, id, email string, disabled bool) error
+	// Update writes what ch changes and nothing else. An email in use is a unique violation, and taking away the last
+	// administrator who can sign in is refused.
+	Update(ctx context.Context, id string, ch UserChange) error
 	SetTOTP(ctx context.Context, id, secret string, enabled bool) error
 	EnableTOTP(ctx context.Context, id, secret string, recovery []string) error
 	ClaimTOTPStep(ctx context.Context, id string, step int64) (bool, error)
