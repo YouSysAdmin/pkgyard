@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -117,5 +118,32 @@ func TestLostBlobIsFetchedAgain(t *testing.T) {
 				t.Errorf("the request after the loss: %v", err)
 			}
 		})
+	}
+}
+
+// Repodata of plain names moves with the repomd.xml that lists it, that named by its checksum is asked for once.
+func TestPlainRepodataIsAskedForAgain(t *testing.T) {
+	m, _, _ := testMirror(t)
+	generation := 1
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, "generation %d", generation)
+	}))
+	defer upstream.Close()
+
+	up := &mirrormodel.Upstream{RepoID: "r", Format: "rpm", URL: upstream.URL, MetadataTTL: time.Nanosecond}
+	byDigest := "x86_64/repodata/" + strings.Repeat("ab", 32) + "-primary.xml.gz"
+	want := map[string]string{"x86_64/repodata/repomd.xml": "generation 2", "x86_64/repodata/primary.xml.gz": "generation 2",
+		byDigest: "generation 1"}
+	for ; generation <= 2; generation++ {
+		for path, last := range want {
+			_, body, err := m.Read(t.Context(), up, path, 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if generation == 2 && string(body) != last {
+				t.Errorf("%s = %s, want %s", path, body, last)
+			}
+		}
 	}
 }

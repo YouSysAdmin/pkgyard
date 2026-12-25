@@ -48,8 +48,11 @@ func (p osPolicy) Allowed(path string) bool {
 	return true
 }
 
-// Immutable is a package in the pool, an apt index by its hash, or an rpm metadata file but repomd.xml, its name its
-// checksum.
+// rpmDigestName is an rpm metadata file named by its checksum, as createrepo_c names them. A repository made with
+// simple names, Google's for one, has a plain primary.xml.gz that changes under the same name.
+var rpmDigestName = regexp.MustCompile(`^[0-9a-f]{32,128}-`)
+
+// Immutable is a package in the pool, an apt index by its hash, or an rpm metadata file named by its checksum.
 func (p osPolicy) Immutable(path string) bool {
 	file := path[strings.LastIndex(path, "/")+1:]
 	switch p.format {
@@ -63,7 +66,7 @@ func (p osPolicy) Immutable(path string) bool {
 		}
 	case "rpm":
 		if strings.HasPrefix(path, "repodata/") || strings.Contains(path, "/repodata/") {
-			return !strings.HasPrefix(file, "repomd.xml")
+			return rpmDigestName.MatchString(file)
 		}
 	}
 

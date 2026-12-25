@@ -31,8 +31,8 @@ func KindOf(format, p string, immutable bool) string {
 	return KindPackage
 }
 
-// IndexPath is true for an index file named by its digest, kept for good as a package is: an apt index by hash, an
-// rpm repodata file.
+// IndexPath is true for an index file that may be kept for good as a package is, so a path alone tells it from one:
+// an apt index by hash, an rpm repodata file.
 func IndexPath(format, p string) bool {
 	switch format {
 	case "apt":

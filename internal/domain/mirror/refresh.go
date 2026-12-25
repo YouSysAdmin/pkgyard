@@ -289,7 +289,8 @@ func (t *targetRun) rpm(ctx context.Context, dir string) ([]string, []string, er
 			return nil, nil, fmt.Errorf("repomd.xml names %q, outside its repodata", m[2])
 		}
 
-		got, err := t.fresh(ctx, false, p)
+		// One of a plain name is asked for again with the repomd.xml that describes it.
+		got, err := t.fresh(ctx, !(osPolicy{"rpm"}).Immutable(p), p)
 		if err != nil {
 			return nil, nil, err
 		}
