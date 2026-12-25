@@ -467,7 +467,7 @@ func (h *Handler) Update(c fiber.Ctx) error {
 		r.SignPackages = repomodel.SignPackages(*in.SignPackages)
 	}
 
-	rekey := false
+	rekey, keyBefore := false, r.SigningKeyID
 	if in.SigningKey != nil {
 		if osUp != nil {
 			if err := needKeys(c); err != nil {
@@ -505,7 +505,22 @@ func (h *Handler) Update(c fiber.Ctx) error {
 		return err
 	}
 
-	if err := h.Runtime.Store.Repo.Update(c.Context(), r); err != nil {
+	ch := store.RepoChange{Name: in.Name, Visibility: in.Visibility, Description: in.Description,
+		KeepVersions: in.KeepVersions, Browse: in.Browse, SignPackages: in.SignPackages}
+	if in.ProtectedTags != nil {
+		ch.ProtectedTags = &r.ProtectedTags
+	}
+
+	if in.Architectures != nil {
+		ch.Architectures = &r.Architectures
+	}
+
+	// Asked for, or made for a mirror that now signs its indexes again.
+	if in.SigningKey != nil || r.SigningKeyID != keyBefore {
+		ch.SigningKeyID = &r.SigningKeyID
+	}
+
+	if err := h.Runtime.Store.Repo.Update(c.Context(), r.ID, ch); err != nil {
 		if database.UniqueViolation(err, "") {
 			return response.Conflict(c, "the project already has a repository named "+r.Name)
 		}
@@ -527,6 +542,13 @@ func (h *Handler) Update(c fiber.Ctx) error {
 	}
 
 	h.publish(EventChanged, r)
+
+	// Read again, the answer has what another request changed meanwhile too.
+	if r, err = h.Runtime.Store.Repo.Get(c.Context(), r.ID); err != nil {
+		return response.Internal(c, err)
+	} else if r == nil {
+		return response.NotFound(c, "repository not found")
+	}
 
 	return h.answer(c, r)
 }

@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/yousysadmin/pkgyard/internal/core/ids"
+	"github.com/yousysadmin/pkgyard/internal/core/pgp"
 	"github.com/yousysadmin/pkgyard/internal/database/dbtest"
 	"github.com/yousysadmin/pkgyard/internal/domain/project"
 	"github.com/yousysadmin/pkgyard/internal/domain/user"
@@ -132,5 +134,49 @@ func TestWiderRoleIsNotRenamed(t *testing.T) {
 
 	if code, out := a.call("PATCH", "/api/v1/project/roles/"+wide, full, p.ID, map[string]any{"name": "Everything"}); code != http.StatusOK {
 		t.Errorf("the wide role renamed by one who covers it: %d %v", code, out)
+	}
+}
+
+// An update of a repository writes what it names: one that was slow, fetching the upstream's key, does not make a
+// repository public again that was made private while it ran.
+func TestRepoUpdateKeepsOtherChanges(t *testing.T) {
+	db, st := dbtest.Open(t)
+	rt := testRuntime(st)
+	rt.Config.Mirror.UpstreamTimeout, rt.Config.Mirror.AllowPrivate = 5*time.Second, true
+	a := projectClient{t: t, srv: server.New(rt)}
+	p := newProject(t, st, "update")
+	tok := member(t, st, a, p, permission.All)
+
+	key, err := pgp.Generate("upstream", "up@example.com", pgp.Ed25519)
+	must(t, err)
+	public, err := key.PublicArmored()
+	must(t, err)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, err := db.Exec(`UPDATE repos SET visibility = 'private', browse = true WHERE name = 'kit'`)
+		if err != nil {
+			t.Error(err)
+		}
+
+		_, _ = w.Write([]byte(public))
+	}))
+	defer upstream.Close()
+
+	if code, out := a.call("POST", "/api/v1/repos", tok, p.ID, map[string]any{"name": "kit", "visibility": "public",
+		"upstream": upstream.URL, "upstream_format": "apt"}); code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, out)
+	}
+
+	code, out := a.call("PATCH", "/api/v1/repos/kit", tok, p.ID, map[string]any{"description": "the kit",
+		"upstream_key_url": upstream.URL + "/key.asc", "resign": true})
+	got, _ := out["repo"].(map[string]any)
+	if code != http.StatusOK || got["visibility"] != "private" || got["browse"] != true || got["description"] != "the kit" {
+		t.Errorf("the update answers %d %v", code, out)
+	}
+
+	// The key made for signing again is the update's own change.
+	r, err := st.Repo.Find(t.Context(), p.ID, "kit")
+	if err != nil || r.Public() || !r.Browse || r.Description != "the kit" || r.SigningKeyID == "" {
+		t.Errorf("the repository after: %+v %v", r, err)
 	}
 }

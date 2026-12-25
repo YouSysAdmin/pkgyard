@@ -9,6 +9,15 @@ import (
 	keymodel "github.com/yousysadmin/pkgyard/internal/models/signingkey"
 )
 
+// RepoChange is what an update changes of a repository, nil for what stays as it is.
+type RepoChange struct {
+	Name, Visibility, Description *string
+	KeepVersions                  *int
+	ProtectedTags, Architectures  *[]string
+	Browse                        *bool
+	SigningKeyID, SignPackages    *string
+}
+
 // RepoStore persists repositories. A list and a read carry the package count and size.
 type RepoStore interface {
 	// List returns the repositories of a project by name with their statistics, every project's for an empty one.
@@ -31,7 +40,9 @@ type RepoStore interface {
 	// Create stores a new repository made by the account userID, a name the project already has is a unique
 	// violation.
 	Create(ctx context.Context, r *repomodel.Repo, userID string) error
-	Update(ctx context.Context, r *repomodel.Repo) error
+
+	// Update writes what ch changes and nothing else, so a change made meanwhile is not undone.
+	Update(ctx context.Context, id string, ch RepoChange) error
 
 	// Delete removes a repository with its packages.
 	Delete(ctx context.Context, id string) error

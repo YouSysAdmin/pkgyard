@@ -7,6 +7,7 @@ import (
 
 	"github.com/yousysadmin/pkgyard/internal/database"
 	"github.com/yousysadmin/pkgyard/internal/domain/mirror"
+	"github.com/yousysadmin/pkgyard/internal/domain/store"
 	repomodel "github.com/yousysadmin/pkgyard/internal/models/repo"
 )
 
@@ -160,26 +161,34 @@ func (s *Store) Create(ctx context.Context, r *repomodel.Repo, userID string) er
 	return err
 }
 
-// Update writes what may change of a repository: its name, visibility, description, retention, architectures,
-// browsing and key.
-func (s *Store) Update(ctx context.Context, r *repomodel.Repo) error {
+// Update writes what ch changes of a repository and leaves the rest as the row has it now: written back whole, a row
+// read a moment ago would undo what another request changed since, a repository made private among it.
+func (s *Store) Update(ctx context.Context, id string, ch store.RepoChange) error {
 	_, err := s.Exec(ctx, `
 		UPDATE repos
-		SET name = ?,
-			visibility = ?,
-			description = ?,
-			keep_versions = ?,
-			protected_tags = ?,
-			architectures = ?,
-			browse = ?,
-			signing_key_id = ?,
-			sign_packages = ?
+		SET name = COALESCE(?, name),
+			visibility = COALESCE(?, visibility),
+			description = COALESCE(?, description),
+			keep_versions = COALESCE(?, keep_versions),
+			protected_tags = COALESCE(?, protected_tags),
+			architectures = COALESCE(?, architectures),
+			browse = COALESCE(?, browse),
+			signing_key_id = COALESCE(?, signing_key_id),
+			sign_packages = COALESCE(?, sign_packages)
 		WHERE id = ?`,
-		r.Name, r.Visibility, r.Description, r.KeepVersions, protected(r.ProtectedTags),
-		database.MustJSON(nonNil(r.Architectures)), r.Browse,
-		database.NullStr(r.SigningKeyID), r.SignPackages, r.ID)
+		ch.Name, ch.Visibility, ch.Description, ch.KeepVersions, changedList(ch.ProtectedTags),
+		changedList(ch.Architectures), ch.Browse, ch.SigningKeyID, ch.SignPackages, id)
 
 	return err
+}
+
+// changedList is a list as its column stores it, NULL for one that does not change.
+func changedList(list *[]string) any {
+	if list == nil {
+		return nil
+	}
+
+	return database.MustJSON(nonNil(*list))
 }
 
 // protected is the protected tags as stored, latest when none was ever set.
